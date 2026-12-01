@@ -3,7 +3,7 @@
 
 :root {
   --os-row-height: 26px;
-  --os-font: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --os-font: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --os-font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
   // Device safe areas (notch, Dynamic Island, rounded corners, home indicator, and the
