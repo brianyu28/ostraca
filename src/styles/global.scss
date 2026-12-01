@@ -159,3 +159,15 @@ body {
     calc(100dvh - var(--modal-y-offset) * 2 - var(--os-safe-top) - var(--os-safe-bottom))
   );
 }
+
+// Measured by src/app/safeArea.ts to read the safe-area insets in JS.
+.os-safe-area-probe {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  padding: var(--os-safe-top) var(--os-safe-right) var(--os-safe-bottom) var(--os-safe-left);
+  visibility: hidden;
+  pointer-events: none;
+}

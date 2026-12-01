@@ -23,7 +23,9 @@
 }
 
 .dropdown {
-  max-width: min(760px, calc(100vw - 24px));
+  // Side insets too: iPhone Duo's outer screen and landscape phones put the status bar or
+  // notch in a side column.
+  max-width: min(760px, calc(100vw - 24px - var(--os-safe-left) - var(--os-safe-right)));
   padding: $space-2;
 }
 

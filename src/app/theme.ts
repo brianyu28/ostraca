@@ -1,4 +1,5 @@
 import { createTheme, type MantineColorsTuple } from '@mantine/core';
+import { floatingPadding } from './safeArea';
 import classes from './theme.module.scss';
 
 // Terracotta accent, after the fired-clay shards (ostraka) the app is named for.
@@ -49,7 +50,30 @@ export const theme = createTheme({
     Select: { defaultProps: { size: 'xs', selectFirstOptionOnChange: true } },
     MultiSelect: { defaultProps: { selectFirstOptionOnChange: true } },
     Checkbox: { defaultProps: { size: 'xs' } },
-    Tooltip: { defaultProps: { openDelay: 400, fz: 'xs' } },
+    // Floating dropdowns keep clear of the safe areas (notch, home indicator, iPhone Duo's
+    // side status bar): Mantine's edge padding only measures from the viewport edge.
+    // Defaults are functions so each render picks up the current insets. Menu, Combobox
+    // and the Select family render through Popover and inherit this.
+    Popover: {
+      defaultProps: () => ({
+        middlewares: {
+          flip: { padding: floatingPadding(0) },
+          shift: { padding: floatingPadding(5) },
+          inline: false,
+        },
+      }),
+    },
+    Tooltip: {
+      defaultProps: () => ({
+        openDelay: 400,
+        fz: 'xs',
+        middlewares: {
+          flip: { padding: floatingPadding(0) },
+          shift: { padding: floatingPadding(8) },
+          inline: false,
+        },
+      }),
+    },
     Modal: { classNames: { inner: classes.modalInner, content: classes.modalContent } },
   },
 });
