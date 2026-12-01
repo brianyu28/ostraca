@@ -2,9 +2,12 @@ import { ActionIcon, Menu, UnstyledButton } from '@mantine/core';
 import {
   IconCalendar,
   IconCopy,
+  IconCopyPlus,
+  IconDeviceFloppy,
   IconLayoutKanban,
   IconPencil,
   IconPlus,
+  IconRestore,
   IconTable,
   IconTrash,
   type Icon,
@@ -18,6 +21,7 @@ import { SortableGroup, SortableProvider } from '@/components/Sortable/Sortable'
 import { useSortableItem } from '@/components/Sortable/useSortableItem';
 import type { Id, View, ViewLayout } from '@/domain/schema/types';
 import { toastWithUndo, tryDispatch, tryRun } from '@/store/actions';
+import { useDraftedViewIds, viewDrafts } from '@/store/viewDraftStore';
 import styles from './ViewTabs.module.scss';
 
 interface ViewTabsProps {
@@ -36,6 +40,7 @@ const LAYOUTS: Readonly<Record<ViewLayout, { label: string; Icon: Icon }>> = {
 export function ViewTabs({ collectionId, views, activeId }: ViewTabsProps) {
   const [, navigate] = useLocation();
   const [renaming, setRenaming] = useState<Id | null>(null);
+  const drafted = useDraftedViewIds();
   const open = (id: Id) => {
     navigate(collectionPath(collectionId, id));
   };
@@ -65,6 +70,7 @@ export function ViewTabs({ collectionId, views, activeId }: ViewTabsProps) {
               key={view.id}
               view={view}
               active={view.id === activeId}
+              drafted={drafted.has(view.id)}
               renaming={renaming === view.id}
               canDelete={views.length > 1}
               onOpen={() => {
@@ -79,6 +85,10 @@ export function ViewTabs({ collectionId, views, activeId }: ViewTabsProps) {
               }}
               onDuplicate={() => {
                 const id = tryDispatch('duplicateView', { id: view.id });
+                if (id) open(id);
+              }}
+              onSaveAsNew={() => {
+                const id = viewDrafts.saveAsNew(view.id);
                 if (id) open(id);
               }}
               onDelete={() => {
@@ -129,6 +139,8 @@ function uniqueName(views: readonly View[], base: string): string {
 interface ViewTabProps {
   view: View;
   active: boolean;
+  /** Has filter, sort or group changes not saved to it. */
+  drafted: boolean;
   renaming: boolean;
   canDelete: boolean;
   onOpen: () => void;
@@ -136,18 +148,21 @@ interface ViewTabProps {
   /** The new name, or null when renaming was cancelled. */
   onRename: (name: string | null) => void;
   onDuplicate: () => void;
+  onSaveAsNew: () => void;
   onDelete: () => void;
 }
 
 function ViewTab({
   view,
   active,
+  drafted,
   renaming,
   canDelete,
   onOpen,
   onStartRename,
   onRename,
   onDuplicate,
+  onSaveAsNew,
   onDelete,
 }: ViewTabProps) {
   const { setNodeRef, style, handle } = useSortableItem(view.id, 'views');
@@ -201,9 +216,41 @@ function ViewTab({
             >
               <LayoutIcon size={13} className={styles.icon} />
               {view.name}
+              {drafted && (
+                <span
+                  className={styles.drafted}
+                  role="img"
+                  aria-label="Unsaved view changes"
+                  title="Unsaved filter, sort or group changes"
+                />
+              )}
             </UnstyledButton>
           </Menu.Target>
           <Menu.Dropdown>
+            {drafted && (
+              <>
+                <Menu.Item
+                  leftSection={<IconDeviceFloppy size={14} />}
+                  onClick={() => {
+                    viewDrafts.save(view.id);
+                  }}
+                >
+                  Save changes
+                </Menu.Item>
+                <Menu.Item leftSection={<IconCopyPlus size={14} />} onClick={onSaveAsNew}>
+                  Save as new view
+                </Menu.Item>
+                <Menu.Item
+                  leftSection={<IconRestore size={14} />}
+                  onClick={() => {
+                    viewDrafts.discard(view.id);
+                  }}
+                >
+                  Discard changes
+                </Menu.Item>
+                <Menu.Divider />
+              </>
+            )}
             <Menu.Item leftSection={<IconPencil size={14} />} onClick={onStartRename}>
               Rename
             </Menu.Item>

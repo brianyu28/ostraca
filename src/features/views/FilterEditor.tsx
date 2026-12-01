@@ -2,7 +2,7 @@ import { Button } from '@mantine/core';
 import { IconPlus } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Field, FilterGroup, View } from '@/domain/schema/types';
-import { tryRun } from '@/store/actions';
+import { viewDrafts } from '@/store/viewDraftStore';
 import { addTo, newCondition } from './filterDraft';
 import { FilterGroupEditor } from './FilterGroupEditor';
 import styles from './ViewToolbar.module.scss';
@@ -18,8 +18,9 @@ const EMPTY: FilterGroup = { op: 'and', items: [] };
 const SAVE_DELAY_MS = 400;
 
 /**
- * The filter builder. Edits apply to the view shortly after they stop (so typing a value is one
- * undo step) and when the builder closes.
+ * The filter builder. Edits apply to the view shortly after they stop (so typing a value doesn't
+ * re-filter on every key) and when the builder closes. They aren't saved to the view until the
+ * user asks (see `viewDraftStore`).
  */
 export function FilterEditor({ view, fields, adding }: FilterEditorProps) {
   const [initial] = useState<FilterGroup | null>(() =>
@@ -31,10 +32,7 @@ export function FilterEditor({ view, fields, adding }: FilterEditorProps) {
   const save = (filter: FilterGroup) => {
     pending.current = null;
     if (JSON.stringify(filter) === JSON.stringify(view.filter ?? EMPTY)) return;
-    tryRun('updateView', {
-      id: view.id,
-      changes: { filter: filter.items.length ? filter : undefined },
-    });
+    viewDrafts.edit(view.id, { filter });
   };
   const saveRef = useRef(save);
   useEffect(() => {

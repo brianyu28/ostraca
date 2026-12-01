@@ -291,6 +291,13 @@ usable field (or back to a table). Commands run it after every field change; `up
 rejects settings that repair would change. A view's field list always covers every field
 (missing ones are kept, hidden, at the end).
 
+Changing a view's filter, sorts or grouping (including collapsed groups) in the UI doesn't
+edit the document: `store/viewDraftStore.ts`
+keeps a per-view draft for the session, and the collection screen shows the saved view with the
+draft applied (repaired against the current fields). The toolbar and the view's tab offer to
+save the draft to the view (one `updateView`, one undo step), save it as a new view, or discard
+it. Drafts are cleared when a file is loaded.
+
 **View evaluation** (`views/evaluate.ts`) runs filter → quick search → sort → group over one
 collection. `filter.ts` compiles the filter tree once into a predicate; conditions missing an
 operand are ignored (so a half-built filter hides nothing) and negative operators ("is not",

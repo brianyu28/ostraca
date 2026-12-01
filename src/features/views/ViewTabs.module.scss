@@ -44,3 +44,11 @@
 .rename {
   width: 140px;
 }
+
+.drafted {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  background: var(--os-accent);
+  border-radius: 50%;
+}

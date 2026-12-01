@@ -8,11 +8,15 @@ import {
   IconSearch,
 } from '@tabler/icons-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useLocation } from 'wouter';
+import { collectionPath } from '@/app/routes';
 import type { Collection, Field, View } from '@/domain/schema/types';
 import { countConditions } from '@/domain/views/filter';
 import { FieldsMenu } from '@/features/collection/FieldsMenu';
 import { tableStore, useTable } from '@/features/table/tableStore';
 import { useCommandHandlers } from '@/keyboard/useCommandHandlers';
+import { viewDrafts } from '@/store/viewDraftStore';
+import { DraftActions } from './DraftActions';
 import { FilterEditor } from './FilterEditor';
 import { GroupEditor } from './GroupEditor';
 import { LayoutOptions } from './LayoutOptions';
@@ -23,7 +27,10 @@ type Panel = 'filter' | 'sort' | 'group' | 'fields' | 'layout';
 
 interface ViewToolbarProps {
   collection: Collection;
+  /** The view as shown (with unsaved filter, sort and group changes). */
   view: View;
+  /** Whether the filter, sorts or grouping differ from the saved view. */
+  drafted: boolean;
   fields: readonly Field[];
   /** Icon-only buttons (phones). */
   compact?: boolean;
@@ -32,8 +39,15 @@ interface ViewToolbarProps {
 const GROUPABLE = (f: Field) => f.type !== 'formula' && f.type !== 'richText';
 
 /** Filter, Sort, Group, Fields and search for the current view. */
-export function ViewToolbar({ collection, view, fields, compact = false }: ViewToolbarProps) {
+export function ViewToolbar({
+  collection,
+  view,
+  drafted,
+  fields,
+  compact = false,
+}: ViewToolbarProps) {
   const [open, setOpen] = useState<Panel | null>(null);
+  const [, navigate] = useLocation();
   const search = useTable((s) => s.search);
   const [searching, setSearching] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -80,6 +94,25 @@ export function ViewToolbar({ collection, view, fields, compact = false }: ViewT
       },
     },
     'view.search': { run: showSearch },
+    'view.saveChanges': {
+      run: () => {
+        viewDrafts.save(view.id);
+      },
+      enabled: () => drafted,
+    },
+    'view.saveAsNew': {
+      run: () => {
+        const id = viewDrafts.saveAsNew(view.id);
+        if (id) navigate(collectionPath(collection.id, id));
+      },
+      enabled: () => drafted,
+    },
+    'view.discardChanges': {
+      run: () => {
+        viewDrafts.discard(view.id);
+      },
+      enabled: () => drafted,
+    },
   });
 
   const filterCount = countConditions(view.filter);
@@ -133,6 +166,7 @@ export function ViewToolbar({ collection, view, fields, compact = false }: ViewT
 
   return (
     <div className={styles.root}>
+      {drafted && <DraftActions compact={compact} />}
       {panel(
         'filter',
         toolButton('filter', <IconFilter size={14} />, 'Filter', filterCount),

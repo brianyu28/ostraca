@@ -14,6 +14,7 @@ import { useParseContext } from '@/hooks/useParseContext';
 import { parseTsv, toTsv } from '@/lib/tsv';
 import { useCommandHandlers } from '@/keyboard/useCommandHandlers';
 import { toastWithUndo, tryDispatch, tryRun } from '@/store/actions';
+import { viewDrafts } from '@/store/viewDraftStore';
 import { useDocStore } from '@/store/docStore';
 import { usePrefs } from '@/store/prefsStore';
 import { toast } from '@/store/toastStore';
@@ -592,10 +593,7 @@ export function TableView({
       ui.openFieldEditor({ collectionId: collection.id, fieldId: column.field.id });
     },
     sort: (column, dir) => {
-      tryRun('updateView', {
-        id: view.id,
-        changes: { sorts: [{ fieldId: column.field.id, dir }] },
-      });
+      viewDrafts.edit(view.id, { sorts: [{ fieldId: column.field.id, dir }] });
     },
     hide: (column) => {
       tryRun('setViewFields', {

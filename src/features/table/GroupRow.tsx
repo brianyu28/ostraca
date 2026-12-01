@@ -6,7 +6,7 @@ import type { ViewContext } from '@/domain/views/filter';
 import type { RecordGroup } from '@/domain/views/groups';
 import { summarize } from '@/domain/views/summaries';
 import { summaryText } from '@/features/views/summaryText';
-import { tryRun } from '@/store/actions';
+import { viewDrafts } from '@/store/viewDraftStore';
 import { useDocStore } from '@/store/docStore';
 import { GUTTER_WIDTH, type Column } from './columns';
 import { GroupLabel } from './GroupLabel';
@@ -43,9 +43,8 @@ export const GroupRow = memo(function GroupRow({
     else current.add(group.key);
     const rest = { ...setting };
     delete rest.collapsed;
-    tryRun('updateView', {
-      id: view.id,
-      changes: { group: current.size ? { ...rest, collapsed: [...current] } : rest },
+    viewDrafts.edit(view.id, {
+      group: current.size ? { ...rest, collapsed: [...current] } : rest,
     });
   };
   const [first, ...rest] = columns;

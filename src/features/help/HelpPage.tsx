@@ -47,7 +47,10 @@ export function HelpPage() {
               converts first.
             </dd>
             <dt>View</dt>
-            <dd>A saved way to look at a collection: filters, sorts, groups, visible fields.</dd>
+            <dd>
+              A saved way to look at a collection: filters, sorts, groups, visible fields. Filter,
+              sort and group changes aren’t saved to the view until you choose Save.
+            </dd>
             <dt>Link</dt>
             <dd>A field connecting records across collections (or within one).</dd>
           </dl>

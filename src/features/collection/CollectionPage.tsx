@@ -34,6 +34,7 @@ import { useViewResult } from '@/features/views/useViewResult';
 import { ViewTabs } from '@/features/views/ViewTabs';
 import { ViewToolbar } from '@/features/views/ViewToolbar';
 import { ui } from '@/store/uiStore';
+import { useShownView } from '@/store/viewDraftStore';
 import { BulkBar } from './BulkBar';
 import { linkedCollections } from '@/domain/transfer';
 import {
@@ -87,7 +88,8 @@ export function CollectionPage() {
         .sort((a, b) => a.order - b.order),
     [viewMap, collectionId],
   );
-  const view = views.find((v) => v.id === viewId) ?? views[0];
+  // The view as shown: with any filter, sort and group changes not saved to it yet.
+  const { view, drafted } = useShownView(views.find((v) => v.id === viewId) ?? views[0]);
   const fieldMap = doc?.fields;
   const fields = useMemo(
     () => collectionFields(fieldMap ?? {}, collectionId),
@@ -334,7 +336,13 @@ export function CollectionPage() {
       )}
       <div className={styles.viewBar}>
         <ViewTabs collectionId={collection.id} views={views} activeId={view.id} />
-        <ViewToolbar collection={collection} view={view} fields={fields} compact={phone || short} />
+        <ViewToolbar
+          collection={collection}
+          view={view}
+          drafted={drafted}
+          fields={fields}
+          compact={phone || short}
+        />
         {short && headerActions}
       </div>
       {checkedIds.length > 0 && !phone && <BulkBar collectionId={collection.id} ids={checkedIds} />}

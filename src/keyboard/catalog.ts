@@ -73,6 +73,14 @@ export const COMMANDS = [
   { id: 'view.sort', title: 'Sort…', group: 'Views', keys: ['s'] },
   { id: 'view.group', title: 'Group…', group: 'Views', keys: ['shift+g'] },
   { id: 'view.fields', title: 'Show or hide fields…', group: 'Views', keys: ['shift+f'] },
+  { id: 'view.saveChanges', title: 'Save view changes', group: 'Views', keys: [] },
+  {
+    id: 'view.saveAsNew',
+    title: 'Save view changes as new view',
+    group: 'Views',
+    keys: [],
+  },
+  { id: 'view.discardChanges', title: 'Discard view changes', group: 'Views', keys: [] },
   {
     id: 'view.search',
     title: 'Search this view',

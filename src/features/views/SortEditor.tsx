@@ -3,7 +3,7 @@ import { IconPlus, IconTrash } from '@tabler/icons-react';
 import { DragHandle, SortableGroup, SortableProvider } from '@/components/Sortable/Sortable';
 import { useSortableItem } from '@/components/Sortable/useSortableItem';
 import type { Field, Sort, View } from '@/domain/schema/types';
-import { tryRun } from '@/store/actions';
+import { viewDrafts } from '@/store/viewDraftStore';
 import styles from './ViewToolbar.module.scss';
 
 interface SortEditorProps {
@@ -12,11 +12,14 @@ interface SortEditorProps {
   fields: readonly Field[];
 }
 
-/** The view's sorts in priority order: drag to reorder, add, remove, flip direction. */
+/**
+ * The view's sorts in priority order: drag to reorder, add, remove, flip direction. Changes are
+ * shown without saving them to the view (see `viewDraftStore`).
+ */
 export function SortEditor({ view, fields }: SortEditorProps) {
   const sorts = view.sorts ?? [];
   const save = (next: Sort[]) => {
-    tryRun('updateView', { id: view.id, changes: { sorts: next.length ? next : undefined } });
+    viewDrafts.edit(view.id, { sorts: next });
   };
   const unused = fields.filter((f) => !sorts.some((s) => s.fieldId === f.id));
   return (

@@ -2,7 +2,7 @@ import { Button, Checkbox, SegmentedControl, Select } from '@mantine/core';
 import { IconX } from '@tabler/icons-react';
 import { LOCATION_PART_LABELS, LOCATION_PARTS } from '@/domain/fields/types/other';
 import type { Field, View } from '@/domain/schema/types';
-import { tryRun } from '@/store/actions';
+import { viewDrafts } from '@/store/viewDraftStore';
 import styles from './ViewToolbar.module.scss';
 
 type GroupSetting = NonNullable<View['group']>;
@@ -14,7 +14,7 @@ export function GroupEditor({ view, fields }: { view: View; fields: readonly Fie
   const group = view.group;
   const field = group ? fields.find((f) => f.id === group.fieldId) : undefined;
   const save = (next: GroupSetting | undefined) => {
-    tryRun('updateView', { id: view.id, changes: { group: next } });
+    viewDrafts.edit(view.id, { group: next });
   };
   const set = (patch: Partial<GroupSetting>) => {
     if (!group) return;
