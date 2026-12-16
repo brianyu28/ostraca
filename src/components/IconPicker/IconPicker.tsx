@@ -44,6 +44,8 @@ export function IconPicker({ value, color, onChange }: IconPickerProps) {
       shadow="md"
       withinPortal
       trapFocus
+      // Stay shown when iOS scrolls the dialog to clear the on-screen keyboard.
+      hideDetached={false}
     >
       <Popover.Target>
         <UnstyledButton

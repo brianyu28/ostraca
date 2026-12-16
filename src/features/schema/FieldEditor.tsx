@@ -256,7 +256,11 @@ function FieldForm({ target, onClose }: { target: FieldEditorTarget; onClose: ()
         value={type}
         allowDeselect={false}
         searchable
-        maxDropdownHeight={360}
+        // At most 360px, less when the on-screen keyboard leaves less room (the theme's
+        // Popover publishes the room; 10px is the dropdown's padding and border).
+        scrollAreaProps={{
+          mah: 'min(360px, calc(var(--os-popover-available-height, 370px) - 10px))',
+        }}
         leftSection={<FieldTypeIcon type={type} />}
         renderOption={({ option }) => (
           <Group gap={8} wrap="nowrap">

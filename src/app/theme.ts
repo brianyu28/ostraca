@@ -17,6 +17,17 @@ const accent: MantineColorsTuple = [
   '#552514',
 ];
 
+/** The parts of floating-ui's `size` middleware state used here. */
+interface SizeState {
+  availableHeight: number;
+  elements: { floating: HTMLElement };
+}
+
+/** Whether the main input is a finger (so an on-screen keyboard may cover the page). */
+function coarsePointer(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
+}
+
 /**
  * Compact Mantine theme: small default control sizes and a tight spacing scale,
  * tuned for information density (spreadsheet-like rather than marketing-like).
@@ -54,12 +65,31 @@ export const theme = createTheme({
     // side status bar): Mantine's edge padding only measures from the viewport edge.
     // Defaults are functions so each render picks up the current insets. Menu, Combobox
     // and the Select family render through Popover and inherit this.
+    // A tap outside closes a popover only when the finger touches down. Mantine's default
+    // `mousedown` is emulated on touch screens after the finger lifts, at the same screen
+    // position: if a tap inside a popover focused an input and the page moved for the on-screen
+    // keyboard, it lands outside and closes the popover. (Menu sets its own events.)
     Popover: {
       defaultProps: () => ({
+        clickOutsideEvents: ['pointerdown'],
+        // Mantine keeps a dropdown on the side it opened on. On touch screens the keyboard
+        // rises after it opens and covers a dropdown below the field, so let it flip above.
+        preventPositionChangeWhenVisible: !coarsePointer(),
         middlewares: {
           flip: { padding: floatingPadding(0) },
           shift: { padding: floatingPadding(5) },
           inline: false,
+          // Publish the room left on the dropdown's side (above the keyboard, when one is up)
+          // so long lists can cap their height to it (--os-popover-available-height).
+          size: {
+            padding: floatingPadding(5),
+            apply({ availableHeight, elements }: SizeState) {
+              elements.floating.style.setProperty(
+                '--os-popover-available-height',
+                `${String(Math.floor(availableHeight))}px`,
+              );
+            },
+          },
         },
       }),
     },

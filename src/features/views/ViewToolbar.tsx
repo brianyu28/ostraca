@@ -129,6 +129,8 @@ export function ViewToolbar({
       position="bottom-end"
       shadow="md"
       withinPortal
+      // Stay shown when iOS scrolls the page to clear the on-screen keyboard.
+      hideDetached={false}
       {...(width ? { width } : {})}
     >
       <Popover.Target>{button}</Popover.Target>
