@@ -1,6 +1,6 @@
-import { Alert, Button, Checkbox, Group, Select, Textarea, TextInput } from '@mantine/core';
+import { Button, Checkbox, Group, Select, Textarea, TextInput } from '@mantine/core';
 import { Modal } from '@/components/Modal/Modal';
-import { IconAlertTriangle, IconFileUpload } from '@tabler/icons-react';
+import { IconFileUpload } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 import { toast } from '@/store/toastStore';
 import { useLocation } from 'wouter';
@@ -9,20 +9,24 @@ import { FieldTypeIcon } from '@/components/FieldTypeIcon/FieldTypeIcon';
 import type { ImportColumn } from '@/domain/commands';
 import { INVALID } from '@/domain/fields/model';
 import { FIELD_TYPE_ORDER, fieldType } from '@/domain/fields/registry';
-import { inferType } from '@/domain/import';
+import { inferType, linkedTitles, readsAsRaw } from '@/domain/import';
+import { computeContext } from '@/domain/computed';
 import { iterateRecords } from '@/domain/model';
 import { recordTitle } from '@/domain/records';
-import type { Field, FieldType, Id } from '@/domain/schema/types';
+import { LIMITS } from '@/domain/schema/limits';
+import type { Field, Id } from '@/domain/schema/types';
 import { collectionFields } from '@/domain/views/repair';
 import { useParseContext } from '@/hooks/useParseContext';
-import { parseCsv } from '@/lib/csv';
+import { decodeText, parseCsv, restoreFormula } from '@/lib/csv';
 import { pluralize } from '@/lib/format';
+import { splitList } from '@/lib/list';
 import { toastWithUndo, tryDispatch } from '@/store/actions';
 import { useDocStore } from '@/store/docStore';
 import { describeLoadError } from '@/domain/schema/loadError';
 import { io } from '@/persistence/io';
 import { CollectionFileImport, type CollectionSource } from './CollectionFileImport';
 import { uiStore, useUi } from '@/store/uiStore';
+import { columnNames, mappingProblems, type Mapping } from './mappings';
 import styles from './ImportDialog.module.scss';
 
 /** Pasting or parsing more than this in the main thread would freeze the tab. */
@@ -31,14 +35,6 @@ const MAX_IMPORT_BYTES = 50 * 1024 * 1024;
 const NEW_TYPES = FIELD_TYPE_ORDER.filter(
   (t) => !['link', 'formula', 'createdTime', 'modifiedTime'].includes(t),
 ).map((t) => ({ value: t, label: fieldType(t).label }));
-
-interface Mapping {
-  /** 'skip', 'primary', 'new' or an existing field id. */
-  target: string;
-  name: string;
-  type: FieldType;
-  config?: Record<string, unknown> | undefined;
-}
 
 /** CSV import: pick a file or paste, map columns to fields, check the summary, import. */
 export function ImportDialog() {
@@ -61,6 +57,7 @@ function ImportBody({
   onClose: () => void;
 }) {
   const doc = useDocStore((s) => s.doc);
+  const index = useDocStore((s) => s.index);
   const parse = useParseContext();
   const [, navigate] = useLocation();
   const [text, setText] = useState('');
@@ -92,7 +89,7 @@ function ImportBody({
     }
   };
 
-  const table = useMemo(() => parseCsv(text), [text]);
+  const table = useMemo(() => parseCsv(text).map((row) => row.map(restoreFormula)), [text]);
   const header = headers ? (table[0] ?? []) : [];
   const rows = useMemo(() => (headers ? table.slice(1) : table), [table, headers]);
   const width = Math.max(0, ...table.map((r) => r.length));
@@ -104,14 +101,14 @@ function ImportBody({
 
   /** Starting mappings: matching field names, else new fields of the inferred type. */
   const initialMappings = (): Mapping[] =>
-    Array.from({ length: width }, (_, col) => {
-      const name = (header[col] ?? '').trim() || `Column ${String(col + 1)}`;
+    columnNames(header, width).map((name, col) => {
       const values = rows.map((r) => r[col] ?? '');
       const match = fields.find((f) => f.name.toLowerCase() === name.toLowerCase());
       if (match)
         return { target: match.id === primaryId ? 'primary' : match.id, name, type: match.type };
       if (col === 0 && !collectionId) return { target: 'primary', name, type: 'text' };
-      const inferred = inferType(values, parse);
+      const defaultCurrency = doc?.settings.defaultCurrency;
+      const inferred = inferType(values, { ...parse, defaultCurrency });
       return { target: 'new', name, type: inferred.type, config: inferred.config };
     });
 
@@ -127,8 +124,8 @@ function ImportBody({
       return;
     }
     setLoadError(null);
-    setText(await file.text());
-    if (!newName) setNewName(file.name.replace(/\.(csv|tsv|txt)$/i, ''));
+    setText(decodeText(new Uint8Array(await file.arrayBuffer())));
+    if (!newName) setNewName(file.name.replace(/\.(csv|tsv|txt)$/i, '').slice(0, LIMITS.name));
     setMappings(null);
   };
 
@@ -158,30 +155,41 @@ function ImportBody({
               ? doc.fields[primaryId]
               : undefined
             : doc.fields[m.target];
-      if (!field || field.type === 'singleSelect' || field.type === 'multiSelect') return '';
+      if (!field) return '';
       const values = rows.map((r) => r[col] ?? '').filter((v) => v.trim());
+      if (field.type === 'singleSelect' || field.type === 'multiSelect') {
+        const names = (v: string) => (field.type === 'multiSelect' ? splitList(v) : [v.trim()]);
+        const long = values.filter((v) => names(v).some((n) => n.length > LIMITS.optionName));
+        return long.length ? `${pluralize(long.length, 'value')} too long for an option` : '';
+      }
       if (field.type === 'link') {
+        const compute = computeContext(index);
+        const target = field.config.targetCollectionId;
         const titles = new Set(
-          [...iterateRecords(doc, field.config.targetCollectionId)].map((r) =>
-            recordTitle(doc, r).toLowerCase(),
-          ),
+          [...iterateRecords(doc, target)].map((r) => recordTitle(doc, r, compute).toLowerCase()),
         );
         const missing = new Set(
           values
-            .flatMap((v) => (titles.has(v.trim().toLowerCase()) ? [] : v.split(/[,;]/)))
-            .map((v) => v.trim())
-            .filter((v) => v && !titles.has(v.toLowerCase())),
+            .filter((v) => !titles.has(v.trim().toLowerCase()))
+            .flatMap((v) => linkedTitles(v, field.config.multiple === true))
+            .filter((v) => !titles.has(v.toLowerCase())),
         );
+        const title = doc.fields[doc.collections[target]?.primaryFieldId ?? ''];
+        const creates = createLinks && title?.type !== 'formula';
         return missing.size
-          ? `${pluralize(missing.size, 'linked record')} not found${createLinks ? ' (will be created)' : ''}`
+          ? `${pluralize(missing.size, 'linked record')} not found${creates ? ' (will be created)' : ''}`
           : '';
       }
-      const bad = values.filter((v) => fieldType(field).parse(v, field, parse) === INVALID).length;
+      const def = fieldType(field);
+      const raw = readsAsRaw(values, field, parse);
+      const bad = values.filter(
+        (v) => (raw ? def.parseRaw(v, field) : def.parse(v, field, parse)) === INVALID,
+      ).length;
       return bad
         ? `${pluralize(bad, 'value')} can’t be read as ${fieldType(field).label.toLowerCase()}`
         : '';
     });
-  }, [mappings, doc, rows, parse, primaryId, createLinks]);
+  }, [mappings, doc, index, rows, parse, primaryId, createLinks]);
 
   if (!doc) return null;
 
@@ -272,7 +280,8 @@ function ImportBody({
     { value: 'skip', label: 'Skip' },
   ];
   const hasLinks = mappings.some((m) => doc.fields[m.target]?.type === 'link');
-  const primaryUses = mappings.filter((m) => m.target === 'primary').length;
+  const blocking = mappingProblems(mappings, collectionId ? fields.map((f) => f.name) : undefined);
+  const blocked = blocking.some(Boolean);
 
   const run = () => {
     const columns: ImportColumn[] = mappings.map((m) => ({
@@ -309,6 +318,7 @@ function ImportBody({
         <TextInput
           label="New collection"
           value={newName}
+          maxLength={LIMITS.name}
           onChange={(e) => {
             setNewName(e.currentTarget.value);
           }}
@@ -346,6 +356,7 @@ function ImportBody({
                     size="xs"
                     aria-label="New field name"
                     value={m.name}
+                    maxLength={LIMITS.name}
                     onChange={(e) => {
                       set(col, { name: e.currentTarget.value });
                     }}
@@ -364,7 +375,11 @@ function ImportBody({
                 </>
               )}
             </div>
-            {problems[col] && <div className={styles.problem}>{problems[col]}</div>}
+            {blocking[col] ? (
+              <div className={styles.blocking}>{blocking[col]}</div>
+            ) : (
+              problems[col] && <div className={styles.problem}>{problems[col]}</div>
+            )}
           </div>
         ))}
       </div>
@@ -377,11 +392,6 @@ function ImportBody({
           }}
         />
       )}
-      {primaryUses > 1 && (
-        <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />}>
-          Only one column can be the title.
-        </Alert>
-      )}
       <Group justify="space-between">
         <Button
           variant="default"
@@ -391,7 +401,7 @@ function ImportBody({
         >
           Back
         </Button>
-        <Button disabled={primaryUses > 1 || (!collectionId && !newName.trim())} onClick={run}>
+        <Button disabled={blocked || (!collectionId && !newName.trim())} onClick={run}>
           Import {pluralize(rows.length, 'record')}
         </Button>
       </Group>

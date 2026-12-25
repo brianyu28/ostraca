@@ -1,25 +1,31 @@
 /**
  * Computed values: formula results, worked out on demand and cached per record object (records
  * are immutable, so an edited record is a new object). A cached value is reused while the
- * fields are unchanged, today's date matches (formulas using TODAY) and, for formulas reading
- * links, the document is the same.
+ * fields are unchanged, today's date matches (formulas using TODAY, or reading links, whose titles
+ * may use it) and, for formulas reading links, the document is the same.
  */
 import { fieldType } from './fields/registry';
 import { locationText } from './fields/types/other';
 import { EvalError, type FormulaType, type RuntimeValue } from './formulas/ast';
 import { compileField, type FormulaField } from './formulas/compile';
 import { evaluate } from './formulas/evaluate';
-import { linkedIdsInDoc, type LinkField } from './links';
+import type { LinkField, LinkLookup } from './links';
 import { getRecord, type DocModel } from './model';
 import { recordTitle } from './records';
 import type { DateRangeValue, Field, Id, LocationValue, RecordEntity } from './schema/types';
 import { timestampDate } from './views/dates';
+import { today as todayDate } from '@/lib/date';
 import { partialStart } from '@/lib/partialDate';
 
 export interface ComputeContext {
   today: string;
-  /** Linked ids (the index); without it links are found by scanning. */
-  linked?: ((field: LinkField, recordId: Id) => readonly Id[]) | undefined;
+  /** Linked ids, from the index: scanning every link for each record is far too slow. */
+  linked: (field: LinkField, recordId: Id) => readonly Id[];
+}
+
+/** Computes from the document's index, as of today. */
+export function computeContext(index: LinkLookup | null, today = todayDate()): ComputeContext {
+  return { today, linked: (field, recordId) => index?.linked(field, recordId) ?? [] };
 }
 
 /** A formula that can't be evaluated for a record (shown as #ERR). */
@@ -28,22 +34,26 @@ export type FormulaValue = RuntimeValue | typeof FORMULA_ERROR;
 
 interface Entry {
   fields: object;
-  today: string | undefined;
+  today: string;
   doc: object | undefined;
   value: FormulaValue;
+  /** Worked out with `cutLoops`, so only right for this record on its own. */
+  looped: boolean;
 }
 
 const cache = new WeakMap<RecordEntity, Map<Id, Entry>>();
-let depth = 0;
 
-function linkedIds(
-  doc: DocModel,
-  field: LinkField,
-  recordId: Id,
-  ctx: ComputeContext,
-): readonly Id[] {
-  return ctx.linked ? ctx.linked(field, recordId) : linkedIdsInDoc(doc, field, recordId);
-}
+/** The formulas being worked out, outermost first. */
+const active: { fieldId: Id; recordId: Id }[] = [];
+/**
+ * Whether titles linking back to each other are being cut short: a formula reached again through
+ * links then reads its own links as blank ("Ann & Bo", not "Ann & Bo & Ann & …").
+ */
+let cutLoops = false;
+const MAX_DEPTH = 100;
+
+/** Thrown to the outermost formula when links lead back to a formula being worked out. */
+class LinkLoop extends Error {}
 
 /** A field's value as a formula sees it. */
 function inputValue(
@@ -60,7 +70,8 @@ function inputValue(
       return result;
     }
     case 'link':
-      return linkedIds(doc, field, record.id, ctx)
+      return ctx
+        .linked(field, record.id)
         .map((id) => getRecord(doc, field.config.targetCollectionId, id))
         .filter((r) => r !== undefined)
         .map((r) => recordTitle(doc, r, ctx))
@@ -83,6 +94,8 @@ function inputValue(
       return v === undefined ? null : partialStart((v as DateRangeValue).start);
     case 'location':
       return v === undefined ? null : locationText(v as LocationValue);
+    case 'multiSelect':
+      return v === undefined ? null : fieldType(field).format(v, field, RAW, 'display');
     default:
       return v === undefined ? null : fieldType(field).format(v, field, RAW, 'raw');
   }
@@ -100,39 +113,62 @@ export function formulaValue(
   const compiled = compileField(doc.fields, field);
   if (!compiled.ok) return FORMULA_ERROR;
   const { info, node } = compiled;
-  let byField = cache.get(record);
-  const hit = byField?.get(field.id);
+  // Values of formulas that read links depend on where a loop was entered.
+  const cacheable = !(cutLoops && info.usesLinks) || active.length === 0;
+  const hit = cacheable ? cache.get(record)?.get(field.id) : undefined;
   if (
     hit &&
     hit.fields === doc.fields &&
-    (!info.usesToday || hit.today === ctx.today) &&
+    (!(info.usesToday || info.usesLinks) || hit.today === ctx.today) &&
     (!info.usesLinks || hit.doc === doc)
-  )
+  ) {
+    if (hit.looped && active.length > 0) throw new LinkLoop();
     return hit.value;
-
-  let value: FormulaValue;
-  // Titles of linked records can be formulas linking back: stop runaway recursion.
-  if (depth > 16) return FORMULA_ERROR;
-  depth++;
-  try {
-    value = evaluate(node, {
-      today: ctx.today,
-      fields: doc.fields,
-      value: (f) => inputValue(doc, record, f, ctx),
-      linkCount: (f) => (f.type === 'link' ? linkedIds(doc, f, record.id, ctx).length : 0),
-    });
-  } catch (err) {
-    if (!(err instanceof EvalError)) throw err;
-    value = FORMULA_ERROR;
-  } finally {
-    depth--;
   }
+
+  const again = active.some(
+    (a) => a.fieldId === field.id && (cutLoops || a.recordId === record.id),
+  );
+  if (!cutLoops && (again || active.length >= MAX_DEPTH)) throw new LinkLoop();
+  const run = (): FormulaValue => {
+    active.push({ fieldId: field.id, recordId: record.id });
+    try {
+      return evaluate(node, {
+        today: ctx.today,
+        fields: doc.fields,
+        value: (f) => (again && f.type === 'link' ? null : inputValue(doc, record, f, ctx)),
+        linkCount: (f) => (f.type === 'link' ? ctx.linked(f, record.id).length : 0),
+      });
+    } catch (err) {
+      if (!(err instanceof EvalError)) throw err;
+      return FORMULA_ERROR;
+    } finally {
+      active.pop();
+    }
+  };
+  let value: FormulaValue;
+  let looped = false;
+  try {
+    value = run();
+  } catch (err) {
+    if (!(err instanceof LinkLoop) || active.length > 0) throw err;
+    looped = true;
+    cutLoops = true;
+    try {
+      value = run();
+    } finally {
+      cutLoops = false;
+    }
+  }
+  if (!cacheable) return value;
+  let byField = cache.get(record);
   if (!byField) cache.set(record, (byField = new Map<Id, Entry>()));
   byField.set(field.id, {
     fields: doc.fields,
-    today: info.usesToday ? ctx.today : undefined,
+    today: ctx.today,
     doc: info.usesLinks ? doc : undefined,
     value,
+    looped,
   });
   return value;
 }

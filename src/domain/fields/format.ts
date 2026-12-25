@@ -1,7 +1,7 @@
 /** Display formatting shared by the date and number field types. */
 import { formatDate } from '@/lib/date';
 import { datePrecision, type LocalDateTime, type PartialDate } from '@/lib/partialDate';
-import { roundTo } from '@/lib/number';
+import { numberSeparators, roundTo } from '@/lib/number';
 import type { NumberFormat } from '../schema/types';
 import type { FormatContext } from './model';
 
@@ -86,7 +86,8 @@ export function formatNumber(value: number, format: NumberFormat, ctx: FormatCon
   return f.format(value);
 }
 
-/** Canonical text for a number that `parse` reads back exactly ("25%" for a 0.25 percent). */
-export function rawNumber(value: number, format: NumberFormat): string {
-  return format.style === 'percent' ? `${String(roundTo(value * 100, 10))}%` : String(value);
+/** Every digit of a number, with the locale's decimal separator ("25%" for a 0.25 percent). */
+export function rawNumber(value: number, format: NumberFormat, locale: string): string {
+  const text = format.style === 'percent' ? `${String(roundTo(value * 100, 10))}%` : String(value);
+  return text.replace('.', numberSeparators(locale).decimal);
 }

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { generateDemoDocument } from './demo/generate';
 import { onThisDay, recentRecords, searchRecords } from './home';
 import { iterateRecords } from './model';
+import { DocIndex } from './aggregates/docIndex';
+import { computeContext } from './computed';
 import { recordTitle } from './records';
 
 const doc = generateDemoDocument({ endDate: '2026-11-26', records: 20, appVersion: 't', seed: 7 });
@@ -36,10 +38,11 @@ describe('home', () => {
 
   it('searches every collection, titles first', () => {
     const person = [...iterateRecords(doc)][0]!;
-    const title = recordTitle(doc, person);
-    const hits = searchRecords(doc, title.slice(0, 4));
+    const compute = computeContext(DocIndex.build(doc));
+    const title = recordTitle(doc, person, compute);
+    const hits = searchRecords(doc, title.slice(0, 4), compute);
     expect(hits.length).toBeGreaterThan(0);
     expect(hits[0]!.title.toLowerCase().startsWith(title.slice(0, 4).toLowerCase())).toBe(true);
-    expect(searchRecords(doc, 'zzzz qqqq')).toEqual([]);
+    expect(searchRecords(doc, 'zzzz qqqq', compute)).toEqual([]);
   });
 });

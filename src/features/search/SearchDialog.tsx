@@ -6,6 +6,7 @@ import { useDeferredValue, useMemo, useState, type KeyboardEvent } from 'react';
 import { useLocation } from 'wouter';
 import { recordPath } from '@/app/routes';
 import { CollectionIcon } from '@/components/CollectionIcon/CollectionIcon';
+import { computeContext } from '@/domain/computed';
 import { searchRecords } from '@/domain/home';
 import { useDocStore } from '@/store/docStore';
 import { uiStore, useUi } from '@/store/uiStore';
@@ -34,20 +35,28 @@ export function SearchDialog() {
 
 function SearchBody({ onClose }: { onClose: () => void }) {
   const doc = useDocStore((s) => s.doc);
+  const index = useDocStore((s) => s.index);
   const [query, setQuery] = useState('');
   const deferred = useDeferredValue(query);
   const [active, setActive] = useState(0);
   const [, navigate] = useLocation();
-  const results = useMemo(() => (doc ? searchRecords(doc, deferred, 50) : []), [doc, deferred]);
+  const results = useMemo(
+    () => (doc ? searchRecords(doc, deferred, computeContext(index)) : []),
+    [doc, index, deferred],
+  );
 
-  const open = (index: number) => {
-    const hit = results[index];
+  const open = (at: number) => {
+    // The list can lag behind fast typing: open what the text finds now.
+    const hit = (
+      query === deferred || !doc ? results : searchRecords(doc, query, computeContext(index))
+    )[at];
     if (!hit) return;
     onClose();
     navigate(recordPath(hit.record.collectionId, hit.record.id));
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setActive((i) => Math.min(i + 1, results.length - 1));

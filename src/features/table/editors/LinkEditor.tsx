@@ -2,11 +2,13 @@ import { Popover } from '@mantine/core';
 import { IconCheck, IconPlus } from '@tabler/icons-react';
 import { clsx } from 'clsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { computeContext } from '@/domain/computed';
 import { iterateRecords } from '@/domain/model';
 import { recordTitle } from '@/domain/records';
 import type { FieldOf, Id } from '@/domain/schema/types';
 import { useDocStore } from '@/store/docStore';
 import { LinkChip } from '../cells/LinkChip';
+import { ApplyButton } from './ApplyButton';
 import { useEditorSession } from './useEditorSession';
 import type { EditorChange, EditorProps } from './types';
 import styles from './Editors.module.scss';
@@ -23,6 +25,7 @@ export function LinkEditor(props: EditorProps<FieldOf<'link'>>) {
   const { field, value, initial, variant, recordId, onCommit, onCancel } = props;
   const multiple = field.config.multiple === true;
   const doc = useDocStore((s) => s.doc);
+  const index = useDocStore((s) => s.index);
   const target = doc?.collections[field.config.targetCollectionId];
   const original = useMemo(() => (Array.isArray(value) ? value : []), [value]);
   const [ids, setIds] = useState<Id[]>(original);
@@ -33,11 +36,12 @@ export function LinkEditor(props: EditorProps<FieldOf<'link'>>) {
   // Every candidate with its title, A–Z; built once per document version.
   const candidates = useMemo(() => {
     if (!doc) return [];
+    const compute = computeContext(index);
     return [...iterateRecords(doc, field.config.targetCollectionId)]
       .filter((r) => r.id !== recordId || field.config.targetCollectionId !== field.collectionId)
-      .map((r) => ({ id: r.id, title: recordTitle(doc, r) }))
+      .map((r) => ({ id: r.id, title: recordTitle(doc, r, compute) }))
       .sort((a, b) => a.title.localeCompare(b.title));
-  }, [doc, field.config.targetCollectionId, field.collectionId, recordId]);
+  }, [doc, index, field.config.targetCollectionId, field.collectionId, recordId]);
   const titleOf = useMemo(() => new Map(candidates.map((c) => [c.id, c.title])), [candidates]);
 
   const q = query.trim().toLowerCase();
@@ -104,7 +108,7 @@ export function LinkEditor(props: EditorProps<FieldOf<'link'>>) {
       shadow="md"
       closeOnEscape={false}
       onDismiss={() => {
-        session.commit(linksChange(ids));
+        session.clickAway();
       }}
     >
       <Popover.Target>
@@ -130,7 +134,7 @@ export function LinkEditor(props: EditorProps<FieldOf<'link'>>) {
             switch (e.key) {
               case 'Escape':
                 e.preventDefault();
-                if (multiple) session.commit(linksChange(ids));
+                if (multiple) session.keepAndClose();
                 else session.cancel();
                 break;
               case 'ArrowDown':
@@ -143,6 +147,7 @@ export function LinkEditor(props: EditorProps<FieldOf<'link'>>) {
                 break;
               case 'Enter':
                 e.preventDefault();
+                if (e.repeat) break; // still held from opening the editor
                 if (itemCount === 0 || (multiple && q === '')) session.commit(linksChange(ids));
                 else choose(activeIndex);
                 break;
@@ -208,6 +213,14 @@ export function LinkEditor(props: EditorProps<FieldOf<'link'>>) {
           )}
           {itemCount === 0 && <div className={styles.empty}>No records</div>}
         </div>
+        {props.saveOnClose === false && (
+          <ApplyButton
+            blank={ids.length === 0}
+            onApply={() => {
+              session.commit({ kind: 'links', ids });
+            }}
+          />
+        )}
       </Popover.Dropdown>
     </Popover>
   );

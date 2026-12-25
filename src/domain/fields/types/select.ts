@@ -1,10 +1,13 @@
 /** Single and multiple select fields. Values store option ids, so renaming an option is one edit. */
+import { joinList, splitList } from '@/lib/list';
+import { LIMITS } from '../../schema/limits';
 import type { Color, Id, SelectOption, Value } from '../../schema/types';
 import { COLORS } from '../colors';
 import {
   BASIC_SUMMARIES,
   INVALID,
   isRecordLike,
+  RAW_PARSE,
   type ConfigContext,
   type FieldTypeDef,
 } from '../model';
@@ -25,7 +28,8 @@ export function normalizeOptions(
     if (!isRecordLike(raw) || typeof raw.name !== 'string') return 'Invalid option.';
     const name = raw.name.trim();
     if (!name) return 'Options need a name.';
-    if (name.length > 100) return 'Option names can be up to 100 characters.';
+    if (name.length > LIMITS.optionName)
+      return `Option names can be up to ${String(LIMITS.optionName)} characters.`;
     const key = name.toLowerCase();
     if (seen.has(key)) return `There are two options named “${name}”.`;
     seen.add(key);
@@ -34,7 +38,9 @@ export function normalizeOptions(
         ? (raw.color as Color)
         : (COLORS[(i + 1) % COLORS.length] ?? 'gray');
     const id =
-      typeof raw.id === 'string' && /^opt_\w+$/.test(raw.id) ? raw.id : ctx.newId('option');
+      typeof raw.id === 'string' && /^opt_[0-9A-Za-z]{4,32}$/.test(raw.id)
+        ? raw.id
+        : ctx.newId('option');
     options.push({ id, name, color, order: i });
   }
   return { options };
@@ -47,6 +53,12 @@ export function optionByName(
 ): SelectOption | undefined {
   const key = name.trim().toLowerCase();
   return options.find((o) => o.name.toLowerCase() === key);
+}
+
+/** The option names in multi-select text: a list, or the full name of one option. */
+export function namesInText(text: string, options: readonly SelectOption[]): string[] {
+  const whole = optionByName(options, text);
+  return whole ? [whole.name] : splitList(text);
 }
 
 function optionOrder(options: readonly SelectOption[], id: Id): number {
@@ -79,17 +91,10 @@ export const singleSelectType: FieldTypeDef<'singleSelect'> = {
     if (!text.trim()) return undefined;
     return optionByName(field.config.options, text)?.id ?? INVALID;
   },
+  parseRaw: (text, field) => singleSelectType.parse(text, field, RAW_PARSE),
   operators: { isAnyOf: 'options', isNoneOf: 'options', ...EMPTINESS },
   summaries: BASIC_SUMMARIES,
 };
-
-/** Splits pasted multi-select text: "a, b; c" or one option per line. */
-export function splitMulti(text: string): string[] {
-  return text
-    .split(/[,;\n]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
 
 export const multiSelectType: FieldTypeDef<'multiSelect'> = {
   type: 'multiSelect',
@@ -130,10 +135,12 @@ export const multiSelectType: FieldTypeDef<'multiSelect'> = {
     }
     return x.length - y.length;
   },
-  format: (value, field) =>
-    (value as Id[]).map((id) => optionName(field.config.options, id)).join(', '),
+  format(value, field, _ctx, style) {
+    const names = (value as Id[]).map((id) => optionName(field.config.options, id));
+    return style === 'raw' ? joinList(names) : names.join(', ');
+  },
   parse(text, field) {
-    const names = splitMulti(text);
+    const names = namesInText(text, field.config.options);
     if (names.length === 0) return undefined;
     const ids: Value = [];
     for (const name of names) {
@@ -143,6 +150,7 @@ export const multiSelectType: FieldTypeDef<'multiSelect'> = {
     }
     return multiSelectType.normalize(ids, field);
   },
+  parseRaw: (text, field) => multiSelectType.parse(text, field, RAW_PARSE),
   operators: {
     hasAnyOf: 'options',
     hasAllOf: 'options',

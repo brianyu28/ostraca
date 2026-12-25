@@ -11,6 +11,8 @@ export interface CommandInfo {
   keys: readonly string[];
   /** Also fires while typing in a text field. */
   allowInInputs?: boolean;
+  /** Keeps running while its key is held down. */
+  repeat?: boolean;
 }
 
 export type CommandGroup =
@@ -60,8 +62,8 @@ export const COMMANDS = [
   { id: 'file.new', title: 'New file', group: 'File', keys: [] },
   { id: 'file.close', title: 'Close file', group: 'File', keys: [] },
   // Edit
-  { id: 'edit.undo', title: 'Undo', group: 'Edit', keys: ['mod+z'] },
-  { id: 'edit.redo', title: 'Redo', group: 'Edit', keys: ['mod+shift+z', 'mod+y'] },
+  { id: 'edit.undo', title: 'Undo', group: 'Edit', keys: ['mod+z'], repeat: true },
+  { id: 'edit.redo', title: 'Redo', group: 'Edit', keys: ['mod+shift+z', 'mod+y'], repeat: true },
   // Collections
   { id: 'collection.new', title: 'New collection…', group: 'Collections', keys: [] },
   { id: 'collection.addField', title: 'Add field…', group: 'Collections', keys: ['mod+shift+f'] },

@@ -2,7 +2,15 @@
  * Date spans for filters, grouping and summaries: a stored date value or a filter operand becomes
  * an inclusive `[start, end]` span of ISO dates (`undefined` ends are open).
  */
-import { addDays, addMonths, dayOfWeek, endOfMonth, startOfMonth, type ISODate } from '@/lib/date';
+import {
+  addDays,
+  addMonths,
+  dayOfWeek,
+  endOfMonth,
+  isISODate,
+  startOfMonth,
+  type ISODate,
+} from '@/lib/date';
 import { partialEnd, partialStart } from '@/lib/partialDate';
 import type { DatePoint, DateRangeOperand, DateUnit, Field, RecordEntity } from '../schema/types';
 
@@ -23,8 +31,16 @@ export interface DateContext {
   weekStartsOn: 0 | 1;
 }
 
-/** A date moved by whole units (months and longer clamp the day). */
+/**
+ * A date moved by whole units (months and longer clamp the day). A move past the years a date can
+ * hold stops there, so huge amounts still compare correctly.
+ */
 export function addUnits(date: ISODate, amount: number, unit: DateUnit): ISODate {
+  const moved = moveDate(date, amount, unit);
+  return isISODate(moved) ? moved : amount < 0 ? '0100-01-01' : '9999-12-31';
+}
+
+function moveDate(date: ISODate, amount: number, unit: DateUnit): ISODate {
   switch (unit) {
     case 'day':
       return addDays(date, amount);

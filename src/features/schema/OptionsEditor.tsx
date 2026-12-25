@@ -5,36 +5,37 @@ import {
   IconSortDescendingNumbers,
   IconX,
 } from '@tabler/icons-react';
-import { useState } from 'react';
 import { ColorPicker } from '@/components/ColorPicker/ColorPicker';
 import { DragHandle, SortableGroup, SortableProvider } from '@/components/Sortable/Sortable';
 import { useSortableItem } from '@/components/Sortable/useSortableItem';
-import { COLORS } from '@/domain/fields/colors';
 import { collator } from '@/domain/fields/model';
-import type { Color, SelectOption } from '@/domain/schema/types';
-import { newId } from '@/lib/id';
+import type { Color } from '@/domain/schema/types';
+import { withOption, type OptionDraft } from './options';
 import styles from './OptionsEditor.module.scss';
-
-/** An option being edited: `order` is assigned from the list position on save. */
-export type OptionDraft = Pick<SelectOption, 'id' | 'name' | 'color'>;
 
 interface OptionsEditorProps {
   options: readonly OptionDraft[];
   onChange: (options: OptionDraft[]) => void;
   /** How many records use each option (shown so deleting one isn't a surprise). */
   usage?: ReadonlyMap<string, number> | undefined;
+  /** An option typed but not added yet; the form adds it when it's saved. */
+  newName: string;
+  onNewName: (name: string) => void;
 }
 
 /** The options of a select field: rename, recolor, reorder by dragging, add and remove. */
-export function OptionsEditor({ options, onChange, usage }: OptionsEditorProps) {
-  const [newName, setNewName] = useState('');
+export function OptionsEditor({
+  options,
+  onChange,
+  usage,
+  newName,
+  onNewName,
+}: OptionsEditorProps) {
+  const taken = options.some((o) => o.name.toLowerCase() === newName.trim().toLowerCase());
   const add = () => {
-    const name = newName.trim();
-    if (!name) return;
-    if (options.some((o) => o.name.toLowerCase() === name.toLowerCase())) return;
-    const color = COLORS[(options.length + 1) % COLORS.length] ?? 'gray';
-    onChange([...options, { id: newId('option'), name, color }]);
-    setNewName('');
+    if (!newName.trim() || taken) return;
+    onChange(withOption(options, newName));
+    onNewName('');
   };
   const sortByName = () => {
     onChange([...options].sort((a, b) => collator.compare(a.name, b.name)));
@@ -107,17 +108,18 @@ export function OptionsEditor({ options, onChange, usage }: OptionsEditorProps) 
           placeholder="Add an option"
           aria-label="New option name"
           value={newName}
+          error={taken}
           onChange={(e) => {
-            setNewName(e.currentTarget.value);
+            onNewName(e.currentTarget.value);
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               e.preventDefault();
               add();
             }
           }}
         />
-        <ActionIcon aria-label="Add option" onClick={add} disabled={!newName.trim()}>
+        <ActionIcon aria-label="Add option" onClick={add} disabled={!newName.trim() || taken}>
           <IconPlus size={14} />
         </ActionIcon>
       </div>

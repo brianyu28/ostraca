@@ -1,11 +1,13 @@
 /**
  * Load pipeline for document text:
- *   parse JSON → check format → version check → migrate → validate → integrity check.
+ *   parse JSON → check format → version check → migrate → validate (repairing what fails, if it
+ *   can be) → integrity check.
  * Pure and synchronous so it can run in a Web Worker or in tests.
  */
 import { fileToModel, type DocModel } from '../model';
 import { checkIntegrity, type IntegrityIssue } from './integrity';
 import { runMigrations, type JsonObject, type Migration } from './migrations';
+import { repairFile } from './repair';
 import type { OstracaFile } from './types';
 import { OstracaFileSchema } from './current';
 import type { LoadError } from './loadError';
@@ -33,6 +35,8 @@ export type LoadResult =
       /** Migrations applied (plain data, so results can cross the worker boundary). */
       migrated: MigrationInfo[];
       integrityIssues: IntegrityIssue[];
+      /** What had to be changed for the file to open (see `repair.ts`); empty for a valid file. */
+      repairs: IntegrityIssue[];
     }
   | { ok: false; error: LoadError };
 
@@ -75,9 +79,9 @@ export function loadRawDocument(raw: unknown): LoadResult {
   if ('error' in migration) {
     return { ok: false, error: { kind: 'migration-failed', message: migration.error } };
   }
-  const { doc, applied: migrated } = migration;
+  const { applied: migrated } = migration;
 
-  const parsed = OstracaFileSchema.safeParse(doc);
+  const { parsed, repairs } = validate(migration.doc);
   if (!parsed.success) {
     const issues = parsed.error.issues
       .slice(0, MAX_REPORTED_ISSUES)
@@ -92,7 +96,18 @@ export function loadRawDocument(raw: unknown): LoadResult {
     originalVersion: fileVersion,
     migrated: migrated.map(({ from, to, description }) => ({ from, to, description })),
     integrityIssues: checkIntegrity(file),
+    repairs,
   };
+}
+
+/** Validates the file, repairing it when that makes it valid; otherwise the original errors. */
+function validate(doc: JsonObject) {
+  const parsed = OstracaFileSchema.safeParse(doc);
+  if (parsed.success) return { parsed, repairs: [] };
+  const copy = structuredClone(doc);
+  const repairs = repairFile(copy, parsed.error.issues);
+  const repaired = repairs.length ? OstracaFileSchema.safeParse(copy) : parsed;
+  return repaired.success ? { parsed: repaired, repairs } : { parsed, repairs: [] };
 }
 
 function tryMigrate(

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandError, type CommandName, type CommandPayload } from '@/domain/commands';
-import { FORMULA_ERROR, formulaValue } from '@/domain/computed';
+import { computeContext, FORMULA_ERROR, formulaValue } from '@/domain/computed';
 import { operatorsFor } from '@/domain/fields/dynamic';
 import { compileField, checkExpression, type FormulaField } from '@/domain/formulas/compile';
 import { toDisplay, toStored } from '@/domain/formulas/expression';
@@ -26,10 +26,14 @@ let started: Id;
 let finished: Id;
 
 const today = '2026-11-26';
-const value = (fieldId: Id, recordId: Id) =>
-  formulaValue(doc(), doc().fields[fieldId] as FormulaField, getRecord(doc(), books, recordId)!, {
-    today,
-  });
+const compute = (on = today) => computeContext(store.getState().index, on);
+const value = (fieldId: Id, recordId: Id, on = today) =>
+  formulaValue(
+    doc(),
+    doc().fields[fieldId] as FormulaField,
+    getRecord(doc(), books, recordId)!,
+    compute(on),
+  );
 const addFormula = (name: string, display: string, extra: object = {}) =>
   run('createField', {
     collectionId: books,
@@ -127,6 +131,18 @@ describe('evaluation', () => {
     expect(value(ratio, id)).toBe(FORMULA_ERROR);
   });
 
+  it('never counts a blank as less, or more, than a value', () => {
+    const late = addFormula('Late', 'IF({Finished} < TODAY(), "Late", "")');
+    const compared = ['<', '<=', '>', '>=', '=', '!='].map((op) =>
+      addFormula(op, `{Pages} ${op} 3`),
+    );
+    const id = run('createRecord', { collectionId: books });
+    expect(value(late, id)).toBe('');
+    expect(compared.map((f) => value(f, id))).toEqual([false, false, false, false, false, true]);
+    run('setRecordValues', { collectionId: books, id, values: { [finished]: '2026-11-25' } });
+    expect(value(late, id)).toBe('Late');
+  });
+
   it('references other formulas and rejects cycles', () => {
     const a = addFormula('A', '{Pages} + 1');
     const b = addFormula('B', '{A} * 2');
@@ -137,6 +153,62 @@ describe('evaluation', () => {
       run('updateField', { id: a, changes: { config: { expression: toA } } });
     }).toThrow(CommandError);
     expect(compileField(doc().fields, doc().fields[a] as FormulaField).ok).toBe(true);
+  });
+
+  it('updates formulas that read links or today through another formula', () => {
+    const people = run('createCollection', { name: 'People' });
+    const { inverseFieldId } = run('createLinkField', {
+      collectionId: books,
+      name: 'Readers',
+      targetCollectionId: people,
+    });
+    addFormula('Count', 'COUNT_LINKS({Readers})');
+    const tens = addFormula('Tens', '{Count} * 10');
+    const id = run('createRecord', { collectionId: books });
+    const ann = run('createRecord', { collectionId: people });
+    expect(value(tens, id)).toBe(0);
+    run('setLinks', { fieldId: inverseFieldId!, recordId: ann, targetIds: [id] });
+    expect(value(tens, id)).toBe(10);
+
+    addFormula('Now', 'DAY(TODAY())');
+    const next = addFormula('Next', '{Now} + 1');
+    expect(value(next, id)).toBe(27);
+    expect(value(next, id, '2026-11-27')).toBe(28);
+  });
+
+  it('follows links through title formulas without going round in circles', () => {
+    const name = run('createField', { collectionId: books, name: 'Short', type: 'text' });
+    const link = { collectionId: books, targetCollectionId: books, backlink: false };
+    const { fieldId: series } = run('createLinkField', { ...link, name: 'Series' });
+    const label = addFormula('Label', '{Series} & "/" & {Short}');
+    run('setPrimaryField', { collectionId: books, fieldId: label });
+    const ids = Array.from({ length: 30 }, (_, i) =>
+      run('createRecord', { collectionId: books, values: { [name]: String(i) } }),
+    );
+    const linkTo = (from: number, to: readonly number[]) => {
+      run('setLinks', {
+        fieldId: series,
+        recordId: ids[from]!,
+        targetIds: to.map((i) => ids[i]!),
+      });
+    };
+    // A chain gives the whole path, whichever end is read first.
+    for (let i = 1; i < ids.length; i++) linkTo(i, [i - 1]);
+    expect(value(label, ids[29]!)).toBe(`/${ids.map((_, i) => i).join('/')}`);
+    // In a loop, each record shows the ones it links to.
+    linkTo(0, [1]);
+    linkTo(1, [0]);
+    expect(value(label, ids[1]!)).toBe('/0/1');
+    expect(value(label, ids[0]!)).toBe('/1/0');
+    expect(value(label, ids[2]!)).toBe('/1/2');
+    // Everything linked to everything stays short.
+    ids.forEach((_, i) => {
+      linkTo(
+        i,
+        ids.map((_id, j) => j).filter((j) => j !== i),
+      );
+    });
+    expect((value(label, ids[0]!) as string).length).toBeLessThan(200);
   });
 
   it('counts links and makes formula titles', () => {
@@ -156,7 +228,7 @@ describe('evaluation', () => {
 
     const titled = addFormula('Title', '{Name} & " (" & {Readers count} & ")"');
     run('setPrimaryField', { collectionId: books, fieldId: titled });
-    expect(recordTitle(doc(), getRecord(doc(), books, id)!)).toBe('Emma (1)');
+    expect(recordTitle(doc(), getRecord(doc(), books, id)!, compute())).toBe('Emma (1)');
   });
 });
 
@@ -178,7 +250,7 @@ describe('formulas in views', () => {
       weekStartsOn: 0 as const,
       linked: () => [],
       format: { locale: 'en-US', defaultCurrency: 'USD', dateStyle: 'medium' as const },
-      formula: (r: RecordEntity, f: FormulaField) => formulaValue(doc(), f, r, { today }),
+      formula: (r: RecordEntity, f: FormulaField) => formulaValue(doc(), f, r, compute()),
       formulaType: (f: FormulaField) => {
         const c = compileField(doc().fields, f);
         return c.ok ? c.info.type : undefined;

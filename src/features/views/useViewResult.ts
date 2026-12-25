@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { formulaValue } from '@/domain/computed';
+import { computeContext, formulaValue } from '@/domain/computed';
 import { formulaResultType } from '@/domain/formulas/compile';
 import { getRecord } from '@/domain/model';
 import { recordTitle } from '@/domain/records';
@@ -34,10 +34,7 @@ export function useViewResult(view: View | undefined): ViewResult & { context: V
       formula: (record, field) => {
         const { doc, index } = docStore.getState();
         if (!doc) return null;
-        return formulaValue(doc, field, record, {
-          today,
-          linked: index ? (f, id) => index.linked(f, id) : undefined,
-        });
+        return formulaValue(doc, field, record, computeContext(index, today));
       },
       formulaType: (field) => {
         const doc = docStore.getState().doc;
@@ -66,13 +63,14 @@ function evaluate(
 ): ViewResult {
   const { doc, index } = docStore.getState();
   if (!doc || !view) return { records: [] };
+  const compute = computeContext(index, context.today);
   const linkTitles = (record: RecordEntity, field: Field) =>
     field.type === 'link' && index
       ? index
           .linked(field, record.id)
           .map((id) => getRecord(doc, field.config.targetCollectionId, id))
           .filter((r) => r !== undefined)
-          .map((r) => recordTitle(doc, r))
+          .map((r) => recordTitle(doc, r, compute))
       : [];
   return evaluateView(doc, view, { ...context, search, format, linkTitles });
 }

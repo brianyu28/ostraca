@@ -90,7 +90,9 @@ ESLint enforces the layering. `domain/` and `lib/` may not import from `store/`,
 1. **Open.** A storage adapter returns raw bytes. If the bytes are an encrypted envelope, the
    session decrypts them first (see §10). The I/O worker parses the JSON, migrates it to the
    current schema version, validates it with zod, runs integrity checks and converts it to the
-   in-memory `DocModel`.
+   in-memory `DocModel`. A file that fails validation is repaired if it can be
+   (`schema/repair.ts`: shortened text, dropped unreadable values, default field settings) and
+   the result lists each repair.
 2. **Edit.** UI code calls `tryDispatch(name, payload)`. That runs a command inside Immer, records
    patches for undo, and updates the `DocIndex` from the patches.
 3. **Autosave locally.** Every edit schedules a debounced write of the whole document to
@@ -224,6 +226,8 @@ export const updateCollection = defineCommand<{ id: Id; changes: CollectionChang
   one" from the `DocIndex` (which still describes the document before the command) plus the
   links the command has added so far. Link commands never scan all links. Without a reader
   (e.g. in the demo generator) `linksOf` falls back to scanning.
+- Commands never store what the file schema would refuse. Size limits are named in
+  `schema/limits.ts`, which the schema and the commands share.
 - An invalid command throws `CommandError`, and the document is left unchanged. UI code calls
   `tryDispatch` or `tryRun` (`store/actions.ts`), which turn errors into toasts. `toastWithUndo`
   adds an Undo button.
@@ -231,7 +235,7 @@ export const updateCollection = defineCommand<{ id: Id; changes: CollectionChang
   patches onto the undo stack and passes the touched records and links to the `DocIndex`.
 - Commands keep invariants. A new collection always gets a primary field and a default view;
   deleting a collection deletes its fields, views, records and links, and the link fields in
-  other collections that point at it; links keep both sides' cardinality; views are repaired
+  other collections that point at it; deleting a record deletes its links; links keep both sides' cardinality; views are repaired
   whenever a field they use is deleted or retyped.
 - Schema-driven value changes (deleting or retyping a field) don't touch a record's
   `updatedAt`: they aren't edits of the record.
@@ -249,8 +253,9 @@ Every field type has one definition in `domain/fields/types/` (`FieldTypeDef`, r
 | `normalize`                        | Input → stored value, `undefined` for empty (which is then omitted), `INVALID` for the wrong shape.                  |
 | `isValid`                          | Whether a stored value is valid (the integrity check uses it).                                                       |
 | `compare`                          | Sort order of two non-empty values.                                                                                  |
-| `format`                           | Text of a value: `display` (locale formats) or `raw` (canonical text `parse` reads back exactly).                    |
-| `parse`                            | Typed or pasted text → value (paste, CSV import, type changes).                                                      |
+| `format`                           | Text of a value: `display` (locale formats) or `raw` (every digit and part, for reading back).                       |
+| `parse`                            | Typed or pasted text → value, in the file's number format (typing, paste, CSV import).                               |
+| `parseRaw`                         | Canonical raw text (`format` with `RAW_FORMAT`) → the same value, in any locale: text the app wrote itself.          |
 | `operators`                        | Filter operators and the operand kind each takes (`fields/operators.ts`).                                            |
 | `summaries`                        | Summaries offered in footers and group headers.                                                                      |
 
@@ -263,11 +268,15 @@ locations are `{ name?, address?, city?, region?, country?, lat?, lng? }`. Link,
 created-time and modified-time fields store nothing on records.
 
 **Changing a field's type** (`fields/convert.ts`) plans the whole change first (new config,
-every record's converted value, counts of converted and lost values, examples of what's lost)
-so the UI can preview exactly what the command will do. Values go through the source type's raw
-text and the target type's `parse`, with direct conversions where text would lose meaning
-(select ↔ multi-select, date ↔ range ↔ date-time). Converting to a select derives its options
-from the values; converting a link field yields its linked records' titles.
+every record's converted value, counts of values converted, cut short and lost, examples) so
+the UI can preview exactly what the command will do. Text people wrote is read by the target
+type's `parse`; other values go through raw text and `parseRaw`, with direct conversions where
+text would lose meaning (select ↔ multi-select, date ↔ range ↔ date-time, duration → seconds).
+Converting to a select derives its options from the values; link fields convert as their linked
+records' titles and formulas as their results. The field editor asks before a type change that
+loses values or part of them, and before other settings that do (a removed option, a shorter
+rating scale, one link instead of several): `schema/settingsLoss.ts` counts them by trying the
+change on a copy.
 
 ### Links
 
@@ -288,7 +297,8 @@ operands), sorts, grouping, summaries and board or calendar options. `views/repa
 view consistent with its collection's fields: it drops references to deleted fields and to
 operators or summaries a field's new type lacks, and moves a board or calendar to another
 usable field (or back to a table). Commands run it after every field change; `updateView`
-rejects settings that repair would change. A view's field list always covers every field
+rejects settings that repair would change. Deleting an option or a record also takes it out of
+filters. A view's field list always covers every field
 (missing ones are kept, hidden, at the end).
 
 Changing a view's filter, sorts or grouping (including collapsed groups) in the UI doesn't
@@ -318,7 +328,9 @@ cycles are found by following references into other formulas) and evaluates it. 
 formulas are cached per version of the document's field map. `computed.ts` evaluates a
 formula for a record and caches the result on the record object (records are immutable), reused
 while the fields are unchanged, the day is the same (for `TODAY()`) and, for formulas that read
-links, the document is the same. Errors are per record (`#ERR`). Views read formulas through
+links, the document is the same. Title formulas can read linked records' titles; when those links
+lead back round, a title reached again leaves its own links out. A blank is neither less nor more than any value, so a missing due date is
+never overdue. Errors are per record (`#ERR`). Views read formulas through
 `views/values.ts`, so a formula filters, sorts, groups and summarizes like a field of its result
 type (`fields/dynamic.ts` gives its operators and summaries). Commands reject a formula that
 doesn't check, including cycles. Sorting computes each record's sort values once.
@@ -345,14 +357,19 @@ movement) and typing a character starts editing. Commands that act on records ar
 keyboard catalog and avoid bare letters, so they don't collide with typing.
 
 Range work is pure and tested in `selection.ts`: copying writes canonical text (each type's
-`raw` format) as TSV, pasting plans per-cell text (a single cell fills the range; a block adds
-rows past the end) and dispatches one `setFromText` command, which parses each cell by its type
-and creates missing select options in the same undo step. Fill down and clearing dispatch
-`editRecords`.
+`raw` format) as TSV and remembers the cells' stored values (`clipboard.ts`). Pasting plans what
+each cell gets (a single cell fills the range; a block adds rows past the end, which start with
+what the view's filter asks for) and dispatches one `setFromText` command. Text that is still the
+last copy is pasted as values where the column can hold them, so nothing is lost in between, and
+otherwise read back as canonical text (`raw`); other text is parsed by each cell's type, creating
+missing select options in the same undo step. Lists quote an item that holds a separator
+(`lib/list.ts`). Fill down and clearing dispatch `editRecords`. A range whose rows move apart (an
+edit re-sorted them) shrinks to its cursor.
 
 Editors (`table/editors/`) share one contract: they produce a value or text change and commit
 on Enter or Tab, cancel on Esc, and save a pending change if they close any other way (a click
-elsewhere). The same editors serve table cells, the record panel and bulk "Set field".
+elsewhere). The same editors serve table cells, the record panel and bulk "Set field", where
+only an explicit choice saves (`saveOnClose` false): dismissing the dialog changes nothing.
 A link field's backlink (the paired field in the other collection) is optional: a one-way
 field stores its links under its own id. `addBacklink` and `removeBacklink` change that at any
 time without losing links; when the pair's canonical side changes, `rekeyLinks` moves the
@@ -369,7 +386,7 @@ record.
 **Screen sizes.** Phones (< 640px wide) show the view as a list (with group headers) and open
 records as pages; the view tabs and an icon-only toolbar stay. Short screens (≤ 520px tall:
 landscape phones) fold the collection header into the view bar. Touch screens show row
-controls without hover and edit a selected cell on tap. Dialogs fill the screen on phones
+controls without hover, edit a selected cell on tap and open a card on tap. Dialogs fill the screen on phones
 (`app/theme.module.scss`).
 
 `record/RecordDetails` lists every field of a record and is both the side panel and the record
@@ -405,34 +422,58 @@ encryption.
 To add a backend, implement `StorageAdapter` (`persistence/types.ts`) and register it in
 `adapters/index.ts`.
 
-### Working copy
+### Working copies
 
-The open document is continuously written to IndexedDB (`persistence/workingCopy.ts`), together
-with its source, base revision and dirty flag. On startup, the working copy is restored, and the
-user is told if it holds unsaved edits. IndexedDB also holds the remembered file handles,
-remembered encryption keys, and the **merge base**: the bytes last read from or written to
-storage.
+Every open document is continuously written to IndexedDB (`persistence/workingCopy.ts`), together
+with its source, base revision and dirty flag. There is one working copy per file, so tabs with
+different files don't overwrite each other's. IndexedDB also holds the remembered file handles,
+remembered encryption keys, and the **merge base** of each file with a working copy: the bytes last
+read from or written to storage.
+
+- On startup, a tab restores the file it had open (or else the last file worked on), and the user is
+  told if it holds unsaved edits.
+- A copy with unsaved edits is removed only when they are saved or the user discards them. Edits left
+  behind by a file that isn't open (e.g. the passphrase prompt was cancelled) are listed on the
+  welcome screen, and come back when that file is next opened: with a merge offer if it has changed.
+  A copy that can't be read is kept for download.
+- If a write fails (e.g. the browser is out of space), a notice asks the user to save, and the app
+  neither reloads for an update nor closes without a warning.
+- **One tab per file** (`store/tabLock.ts`): a tab holds a Web Lock for the file it has open. Opening
+  the file in another tab offers to use it there. The first tab then writes its working copy, closes
+  the file and releases the lock, and only then does the other tab read the copy.
+- Each save or backup captures its document, key and location before its first `await`. If another
+  document is opened meanwhile, the result is not applied to that one (`generation`).
 
 ### Revisions, conflicts and merging
 
 - `meta.revision` increments on every save. `savedBy` records a per-device id.
 - Before overwriting, an adapter checks that the stored file is still the version that was last
   read (`lastModified` or `rev`). If it isn't, the save returns `changed` with the other version's
-  bytes. If only the timestamp changed and the revision didn't, the save proceeds.
+  bytes. If only the timestamp changed (same `revision` and `savedAt`), the save proceeds.
+- Before each save the encoded file is validated the way it will be when opened, and isn't written if
+  that fails.
 - The conflict dialog offers **Merge both** (recommended), Keep only mine, Save mine as a copy,
   or Use theirs.
 - **Merging** (`domain/sync/merge.ts`) is a three-way merge of `base`, `local` and `remote`:
-  - Collections, fields, views and records merge by id. An entity changed on one side only takes
-    that side's version. One changed on both sides merges property by property (`merge3`): a
-    record's values field by field, a select's options by id (additions from both sides kept,
-    renames and recolors combined, option order renumbered). Only a property changed
-    differently on both sides is a conflict: the newer edit wins and it's reported with the
-    field names. An edit always beats a deletion.
-  - Links merge as a set: each side's additions and removals apply.
-  - Settings merge field by field, and tombstones are unioned.
-  - A repair pass then removes references the other side's deletions broke: values for deleted
-    fields, view columns for deleted fields, links to deleted records or fields.
-  - The merged document is saved on top of the remote revision, and the user sees a summary
+  - The schema merges first, by id. An entity changed on one side only takes that side's version.
+    One changed on both sides merges property by property (`merge3`): a record's values field by
+    field, a select's options by id, a view's columns by field. Only a property changed
+    differently on both sides is a conflict: the newer edit wins and it's reported.
+  - An edit always beats a deletion (`revive.ts`). What the deletion took along comes back too: a
+    collection's fields, views, records and links, a field's values, a record's links.
+  - Records and links are then read through the merged fields (`content.ts`): values convert when
+    the other device changed the field's type, and links move to the side their pair now stores
+    them on. Values merge as a whole, never inside a range, location or list. Links merge as a
+    set: each side's additions and removals apply.
+  - Settings merge one by one; one changed on both sides takes the version edited last.
+  - Reconciling keeps the file valid (`schema.ts`, `content.ts`): title fields stay text or
+    formulas, link fields pair up one to one, options with the same name become one, every
+    collection keeps a view, a single link field keeps its newest link, and values, columns and
+    links whose field, option or record is gone are removed. Whatever this takes from an edit is
+    reported.
+  - Tombstones are unioned, without those of things the merge kept.
+  - The merged document is saved on top of the remote revision, unless the file has changed again
+    since the dialog appeared: then the choice is offered again. The user sees a summary
     listing each conflict (records link to their page, with the fields that clashed).
 - On startup, and whenever the app comes back (visible again, focused, restored from the
   back/forward cache, or back online), it checks whether the file changed elsewhere. If there are

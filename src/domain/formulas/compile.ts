@@ -23,6 +23,7 @@ function compileWith(
 ): Compiled {
   try {
     const node = parseFormula(expression);
+    const nested: CheckInfo[] = [];
     const formulaType = (other: Field): FormulaType => {
       if (other.type !== 'formula') return 'text';
       if (visiting.has(other.id) || other.id === field.id)
@@ -34,9 +35,14 @@ function compileWith(
         new Set([...visiting, field.id]),
       );
       if (!result.ok) throw new FormulaError(`“${other.name}” has an error`, 0, expression.length);
+      nested.push(result.info);
       return result.info.type;
     };
-    return { ok: true, node, info: checkFormula(node, fields, field.collectionId, formulaType) };
+    const info = checkFormula(node, fields, field.collectionId, formulaType);
+    // A formula that reads another one changes whenever that one does.
+    info.usesToday ||= nested.some((n) => n.usesToday);
+    info.usesLinks ||= nested.some((n) => n.usesLinks);
+    return { ok: true, node, info };
   } catch (err) {
     if (err instanceof FormulaError) return { ok: false, error: err };
     throw err;

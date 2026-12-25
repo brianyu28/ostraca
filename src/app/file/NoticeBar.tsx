@@ -51,6 +51,32 @@ function render(notice: Notice): {
         ),
       };
     }
+    case 'repaired': {
+      const originalName = notice.fileName.replace(/\.json$/i, '') + '.original.json';
+      return {
+        color: 'yellow',
+        icon: <IconAlertTriangle size={16} />,
+        title: `Repaired ${pluralize(notice.repairs.length, 'value')} to open this file`,
+        body: (
+          <>
+            <ul className={styles.list}>
+              {notice.repairs.slice(0, 5).map((repair, i) => (
+                <li key={i}>{repair.message}</li>
+              ))}
+              {notice.repairs.length > 5 && <li>…and {notice.repairs.length - 5} more</li>}
+            </ul>
+            Saving will write the repaired version.{' '}
+            <Anchor
+              component="button"
+              size="sm"
+              onClick={() => void downloadAdapter.saveAs(notice.originalBytes, originalName)}
+            >
+              Download the original
+            </Anchor>
+          </>
+        ),
+      };
+    }
     case 'integrity':
       return {
         color: 'yellow',
@@ -104,6 +130,13 @@ function render(notice: Notice): {
         icon: <IconCloud size={16} />,
         title: 'Connected to Dropbox',
         body: 'Open a file from Dropbox or save this one there from the file menu.',
+      };
+    case 'backup-failed':
+      return {
+        color: 'red',
+        icon: <IconAlertTriangle size={16} />,
+        title: 'Changes aren’t being kept in this browser',
+        body: `Save the file before closing this tab, or recent edits will be lost. (${notice.message})`,
       };
     case 'error':
       return {

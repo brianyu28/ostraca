@@ -6,7 +6,7 @@ import {
   type CommandResult,
 } from '@/domain/commands';
 import { docStore } from './docStore';
-import { toast } from './toastStore';
+import { removeToastAction, toast } from './toastStore';
 
 /**
  * Dispatches a command; if it's rejected (CommandError), shows the reason as a toast and
@@ -41,14 +41,24 @@ export function tryRun<K extends CommandName>(name: K, payload: CommandPayload<K
   }
 }
 
-/** Shows "<message> · Undo" after a destructive action. */
+/**
+ * Shows "<message> · Undo" after a destructive action. Undo applies to that action only, so
+ * the button goes away as soon as anything else changes the document.
+ */
 export function toastWithUndo(message: string): void {
-  toast(message, {
+  const { contentId } = docStore.getState();
+  const isLatest = () => docStore.getState().contentId === contentId;
+  const id = toast(message, {
     action: {
       label: 'Undo',
       run: () => {
-        docStore.getState().undo();
+        if (isLatest()) docStore.getState().undo();
       },
     },
+  });
+  const unsubscribe = docStore.subscribe(() => {
+    if (isLatest()) return;
+    unsubscribe();
+    removeToastAction(id);
   });
 }

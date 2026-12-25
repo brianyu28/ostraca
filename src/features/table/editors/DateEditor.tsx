@@ -6,6 +6,7 @@ import { INVALID } from '@/domain/fields/model';
 import { fieldType } from '@/domain/fields/registry';
 import type { DateRangeValue, Field, Value } from '@/domain/schema/types';
 import { partialStart, type PartialDate } from '@/lib/partialDate';
+import { ApplyButton } from './ApplyButton';
 import { editText } from './editText';
 import { exitKey, useEditorSession } from './useEditorSession';
 import type { EditorProps } from './types';
@@ -28,7 +29,7 @@ function calendarDates(field: Field, value: Value | undefined): string[] {
  */
 export function DateEditor(props: EditorProps) {
   const { field, value, variant, format, parse, settings, onCommit, onCancel } = props;
-  const original = value === undefined ? '' : editText({ field, value });
+  const original = value === undefined ? '' : editText({ field, value, parse });
   const [text, setText] = useState(() => editText(props));
   /** First day picked for a range while waiting for the second. */
   const [rangeStart, setRangeStart] = useState<string | null>(null);
@@ -36,7 +37,13 @@ export function DateEditor(props: EditorProps) {
   const parsed = def.parse(text, field, parse);
   const invalid = parsed === INVALID;
   const change = invalid || text === original ? null : ({ kind: 'value', value: parsed } as const);
-  const session = useEditorSession(change, onCommit, onCancel, props.saveOnClose);
+  const session = useEditorSession(
+    change,
+    onCommit,
+    onCancel,
+    props.saveOnClose,
+    invalid ? text : null,
+  );
   const preview = invalid
     ? 'Not a date'
     : parsed === undefined
@@ -70,9 +77,7 @@ export function DateEditor(props: EditorProps) {
       shadow="md"
       closeOnEscape={false}
       onDismiss={() => {
-        // A click outside saves, like Enter.
-        if (invalid) session.cancel();
-        else session.commit(change);
+        session.clickAway();
       }}
     >
       <Popover.Target>
@@ -91,13 +96,14 @@ export function DateEditor(props: EditorProps) {
             setRangeStart(null);
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === 'Escape') {
               e.preventDefault();
               session.cancel();
               return;
             }
             const exit = exitKey(e);
-            if (exit === undefined || e.nativeEvent.isComposing) return;
+            if (exit === undefined) return;
             e.preventDefault();
             if (!invalid) session.commit(change, exit);
           }}
@@ -122,6 +128,15 @@ export function DateEditor(props: EditorProps) {
           weekStart={settings.weekStartsOn}
           onPick={pick}
         />
+        {props.saveOnClose === false && (
+          <ApplyButton
+            blank={parsed === undefined}
+            disabled={invalid}
+            onApply={() => {
+              session.commit({ kind: 'value', value: parsed });
+            }}
+          />
+        )}
       </Popover.Dropdown>
     </Popover>
   );

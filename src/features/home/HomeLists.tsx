@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { Link } from 'wouter';
 import { recordPath } from '@/app/routes';
 import { CollectionIcon } from '@/components/CollectionIcon/CollectionIcon';
+import { computeContext } from '@/domain/computed';
 import { onThisDay, recentRecords } from '@/domain/home';
 import { recordTitle } from '@/domain/records';
 import type { RecordEntity } from '@/domain/schema/types';
@@ -15,6 +16,7 @@ import styles from './HomePage.module.scss';
 /** Recently edited records and records from this day in earlier years. */
 export function HomeLists() {
   const doc = useDocStore((s) => s.doc);
+  const index = useDocStore((s) => s.index);
   const format = useFormatContext();
   const today = todayDate();
   const showOnThisDay = usePrefs((s) => s.homeOnThisDay);
@@ -29,6 +31,7 @@ export function HomeLists() {
     [doc, today, showOnThisDay],
   );
   if (!doc) return null;
+  const compute = computeContext(index, today);
 
   const row = (record: RecordEntity, detail: string, key: string) => {
     const collection = doc.collections[record.collectionId];
@@ -41,7 +44,7 @@ export function HomeLists() {
             size={15}
             stroke={1.75}
           />
-          <span className={styles.rowTitle}>{recordTitle(doc, record)}</span>
+          <span className={styles.rowTitle}>{recordTitle(doc, record, compute)}</span>
           <span className={styles.rowDetail}>{detail}</span>
         </Link>
       </li>

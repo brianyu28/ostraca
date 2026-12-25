@@ -1,13 +1,27 @@
 import { original } from 'immer';
 import { iterateRecords, removeRecord, type DocModel } from '../model';
 import type { Collection, Color, Field, Id, View } from '../schema/types';
-import { applyChanges, CommandError, defineCommand, required, tombstone } from './define';
-import { deleteFields } from './helpers';
+import { LIMITS } from '../schema/limits';
+import {
+  applyChanges,
+  checkLength,
+  CommandError,
+  defineCommand,
+  required,
+  tombstone,
+} from './define';
+import { checkDescription, deleteFields } from './helpers';
+
+function checkName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) throw new CommandError('Collection name is required.');
+  return checkLength(trimmed, LIMITS.name, 'Collection names');
+}
 
 export const createCollection = defineCommand<{ name: string; icon?: string; color?: Color }, Id>({
   label: 'Add collection',
   run(draft, { name, icon, color }, { now, newId }) {
-    if (!name.trim()) throw new CommandError('Collection name is required.');
+    const trimmed = checkName(name);
     const order = Math.max(-1, ...Object.values(draft.collections).map((c) => c.order)) + 1;
     const id = newId('collection');
     const primary: Field = {
@@ -32,7 +46,7 @@ export const createCollection = defineCommand<{ name: string; icon?: string; col
     };
     const collection: Collection = {
       id,
-      name: name.trim(),
+      name: trimmed,
       order,
       primaryFieldId: primary.id,
       createdAt: now,
@@ -55,13 +69,11 @@ export const updateCollection = defineCommand<{ id: Id; changes: CollectionChang
   label: 'Edit collection',
   run(draft, { id, changes }, { now }) {
     const collection = required(draft.collections[id], 'Collection');
-    if (changes.name !== undefined && !changes.name.trim())
-      throw new CommandError('Collection name is required.');
     applyChanges(collection, {
       ...changes,
-      ...(changes.name !== undefined ? { name: changes.name.trim() } : {}),
+      ...(changes.name !== undefined ? { name: checkName(changes.name) } : {}),
       ...(changes.description !== undefined
-        ? { description: changes.description.trim() || undefined }
+        ? { description: checkDescription(changes.description) }
         : {}),
     });
     collection.updatedAt = now;

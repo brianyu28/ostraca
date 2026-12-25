@@ -1,4 +1,5 @@
 import { OptionChip } from '@/components/OptionChip/OptionChip';
+import { computeContext } from '@/domain/computed';
 import type { FormatContext } from '@/domain/fields/model';
 import { fieldType } from '@/domain/fields/registry';
 import { locationText } from '@/domain/fields/types/other';
@@ -21,6 +22,7 @@ interface GroupLabelProps {
 /** What a group is: option chips, linked titles, a date bucket or the shared value. */
 export function GroupLabel({ field, group, setting, format }: GroupLabelProps) {
   const doc = useDocStore((s) => s.doc);
+  const index = useDocStore((s) => s.index);
   const { formulas } = useReaders();
   const { key } = group;
   if (field.type === 'checkbox') return <span>{key === 'true' ? 'Checked' : 'Unchecked'}</span>;
@@ -47,7 +49,7 @@ export function GroupLabel({ field, group, setting, format }: GroupLabelProps) {
             .split(',')
             .map((id) => {
               const r = doc ? getRecord(doc, field.config.targetCollectionId, id) : undefined;
-              return r && doc ? recordTitle(doc, r) : '';
+              return r && doc ? recordTitle(doc, r, computeContext(index)) : '';
             })
             .filter(Boolean)
             .join(', ')}

@@ -12,6 +12,7 @@ import {
   makeDate,
   formatDate,
 } from '@/lib/date';
+import { roundTo } from '@/lib/number';
 import { EvalError, type FormulaType, type RuntimeValue } from './ast';
 
 /** A parameter: a type, `any` (converted as needed) or `cond` (any value, read as true/false). */
@@ -264,8 +265,7 @@ const DEFS: FunctionDef[] = [
     returns: fixed('number'),
     run: (a) => {
       if (a[0] === null) return null;
-      const p = 10 ** num(a[1] ?? 0);
-      return Math.round(num(a[0] ?? 0) * p) / p;
+      return roundTo(num(a[0] ?? 0), Math.trunc(num(a[1] ?? 0)));
     },
   },
   {

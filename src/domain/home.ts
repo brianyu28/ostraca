@@ -2,6 +2,7 @@
 import { fieldType } from './fields/registry';
 import { locationText } from './fields/types/other';
 import { iterateRecords, type DocModel } from './model';
+import type { ComputeContext } from './computed';
 import { recordTitle } from './records';
 import type { Field, LocationValue, RecordEntity } from './schema/types';
 import { markdownText } from '@/lib/markdown';
@@ -102,7 +103,7 @@ function recordText(record: RecordEntity, fields: readonly Field[]): string {
 }
 
 /** The search index for a document version (built on first use, then cached). */
-function searchIndex(doc: DocModel): SearchEntry[] {
+function searchIndex(doc: DocModel, compute: ComputeContext): SearchEntry[] {
   let index = indexCache.get(doc);
   if (index) return index;
   const byCollection = new Map<string, Field[]>();
@@ -113,7 +114,7 @@ function searchIndex(doc: DocModel): SearchEntry[] {
   }
   index = [];
   for (const record of iterateRecords(doc)) {
-    const title = recordTitle(doc, record);
+    const title = recordTitle(doc, record, compute);
     index.push({
       record,
       title,
@@ -134,12 +135,17 @@ export interface SearchHit {
  * Records matching every word of the query, best first: titles starting with the query, then
  * titles containing it, then matches in other fields; recent edits break ties.
  */
-export function searchRecords(doc: DocModel, query: string, limit = 50): SearchHit[] {
+export function searchRecords(
+  doc: DocModel,
+  query: string,
+  compute: ComputeContext,
+  limit = 50,
+): SearchHit[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
   const words = q.split(/\s+/);
   const hits: { entry: SearchEntry; rank: number }[] = [];
-  for (const entry of searchIndex(doc)) {
+  for (const entry of searchIndex(doc, compute)) {
     const all = `${entry.titleLower} ${entry.textLower}`;
     if (!words.every((w) => all.includes(w))) continue;
     const rank = entry.titleLower.startsWith(q) ? 0 : entry.titleLower.includes(q) ? 1 : 2;

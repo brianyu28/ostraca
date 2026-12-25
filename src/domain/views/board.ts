@@ -39,9 +39,19 @@ export function columnValue(field: Field, key: string): unknown {
   return key || undefined;
 }
 
+/** Records in the board's manual card order; those not in it follow in their own order. */
+export function inCardOrder(view: View, records: readonly RecordEntity[]): readonly RecordEntity[] {
+  const cardOrder = view.board?.cardOrder;
+  if (!cardOrder?.length) return records;
+  const position = new Map(cardOrder.map((id, i) => [id, i]));
+  const placed = records.filter((r) => position.has(r.id));
+  placed.sort((a, b) => (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0));
+  return [...placed, ...records.filter((r) => !position.has(r.id))];
+}
+
 /**
  * Splits records (already filtered and, if the view is sorted, in sort order) into columns. An
- * unsorted view keeps the board's manual card order; records not in it follow in their order.
+ * unsorted view keeps the board's manual card order.
  */
 export function boardColumns(
   view: View,
@@ -49,22 +59,7 @@ export function boardColumns(
   records: readonly RecordEntity[],
 ): BoardColumn[] {
   const board = view.board;
-  let ordered: readonly RecordEntity[] = records;
-  if (!view.sorts?.length && board?.cardOrder?.length) {
-    const position = new Map(board.cardOrder.map((id, i) => [id, i]));
-    ordered = records
-      .map((r, i) => ({ r, i, p: position.get(r.id) }))
-      .sort((a, b) =>
-        a.p !== undefined && b.p !== undefined
-          ? a.p - b.p
-          : a.p !== undefined
-            ? -1
-            : b.p !== undefined
-              ? 1
-              : a.i - b.i,
-      )
-      .map((x) => x.r);
-  }
+  const ordered = view.sorts?.length ? records : inCardOrder(view, records);
   const columns = new Map<string, RecordEntity[]>(columnKeys(field).map((k) => [k, []]));
   for (const r of ordered) {
     const key = columnOf(r, field);
@@ -81,17 +76,20 @@ export function boardColumns(
 }
 
 /**
- * The board's card order after moving a card before another (or to the end of the board when
- * `beforeId` is null): every card in its current board order, with the moved one placed.
+ * The board's card order after moving a card before another, or to the end of its column when
+ * `beforeId` is null. `order` is every card of the collection, also those a filter or search
+ * hides, so they keep their places; `column` is the target column's visible cards.
  */
 export function movedOrder(
-  columns: readonly BoardColumn[],
+  order: readonly Id[],
+  column: readonly Id[],
   recordId: Id,
   beforeId: Id | null,
 ): Id[] {
-  const ids = columns.flatMap((c) => c.records.map((r) => r.id)).filter((id) => id !== recordId);
-  const at = beforeId === null ? -1 : ids.indexOf(beforeId);
-  if (at < 0) ids.push(recordId);
-  else ids.splice(at, 0, recordId);
+  const ids = order.filter((id) => id !== recordId);
+  const last = column.filter((id) => id !== recordId).at(-1);
+  let at = beforeId === null ? -1 : ids.indexOf(beforeId);
+  if (at < 0) at = last === undefined ? ids.length : ids.indexOf(last) + 1;
+  ids.splice(at, 0, recordId);
   return ids;
 }

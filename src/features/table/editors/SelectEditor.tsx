@@ -4,6 +4,7 @@ import { clsx } from 'clsx';
 import { useEffect, useRef, useState } from 'react';
 import { OptionChip } from '@/components/OptionChip/OptionChip';
 import type { FieldOf, Id } from '@/domain/schema/types';
+import { ApplyButton } from './ApplyButton';
 import { useEditorSession } from './useEditorSession';
 import type { EditorChange, EditorProps } from './types';
 import styles from './Editors.module.scss';
@@ -79,16 +80,7 @@ export function SelectEditor(props: EditorProps<SelectField>) {
       setQuery('');
       return;
     }
-    if (canCreate) {
-      // New option: saved through text, which creates it in the same undo step.
-      const names = ids
-        .map((id) => options.find((o) => o.id === id)?.name)
-        .filter((n): n is string => n !== undefined);
-      session.commit({
-        kind: 'text',
-        text: multiple ? [...names, query.trim()].join(', ') : query.trim(),
-      });
-    }
+    if (canCreate) session.commit({ kind: 'createOption', name: query.trim(), ids });
   };
 
   const chips = ids.map((id) => {
@@ -111,11 +103,9 @@ export function SelectEditor(props: EditorProps<SelectField>) {
       // Outside the table, stay shown when iOS scrolls the page to clear the on-screen keyboard.
       hideDetached={variant === 'cell'}
       shadow="md"
-
       closeOnEscape={false}
       onDismiss={() => {
-        // A click outside saves, like Enter.
-        session.commit(valueChange(ids));
+        session.clickAway();
       }}
     >
       <Popover.Target>
@@ -138,7 +128,7 @@ export function SelectEditor(props: EditorProps<SelectField>) {
               case 'Escape':
                 // Picks in a multiple select are deliberate, so closing keeps them.
                 e.preventDefault();
-                if (multiple) session.commit(valueChange(ids));
+                if (multiple) session.keepAndClose();
                 else session.cancel();
                 break;
               case 'ArrowDown':
@@ -151,6 +141,7 @@ export function SelectEditor(props: EditorProps<SelectField>) {
                 break;
               case 'Enter':
                 e.preventDefault();
+                if (e.repeat) break; // still held from opening the editor
                 if (multiple && e.metaKey) session.commit(valueChange(ids));
                 else if (itemCount === 0 || (multiple && q === ''))
                   session.commit(valueChange(ids));
@@ -211,6 +202,14 @@ export function SelectEditor(props: EditorProps<SelectField>) {
           )}
           {itemCount === 0 && <div className={styles.empty}>No options yet</div>}
         </div>
+        {props.saveOnClose === false && (
+          <ApplyButton
+            blank={ids.length === 0}
+            onApply={() => {
+              session.commit({ kind: 'value', value: multiple ? ids : ids[0] });
+            }}
+          />
+        )}
       </Popover.Dropdown>
     </Popover>
   );

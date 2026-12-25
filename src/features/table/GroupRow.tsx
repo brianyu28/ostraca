@@ -3,7 +3,7 @@ import { memo, type CSSProperties } from 'react';
 import type { FormatContext } from '@/domain/fields/model';
 import type { View } from '@/domain/schema/types';
 import type { ViewContext } from '@/domain/views/filter';
-import type { RecordGroup } from '@/domain/views/groups';
+import { collapsedKey, type RecordGroup } from '@/domain/views/groups';
 import { summarize } from '@/domain/views/summaries';
 import { summaryText } from '@/features/views/summaryText';
 import { viewDrafts } from '@/store/viewDraftStore';
@@ -39,8 +39,9 @@ export const GroupRow = memo(function GroupRow({
   const setting = view.group;
   const toggle = () => {
     const current = new Set(setting.collapsed ?? []);
-    if (current.has(group.key)) current.delete(group.key);
-    else current.add(group.key);
+    const key = collapsedKey(group.key);
+    if (current.has(key)) current.delete(key);
+    else current.add(key);
     const rest = { ...setting };
     delete rest.collapsed;
     viewDrafts.edit(view.id, {

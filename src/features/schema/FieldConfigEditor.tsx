@@ -5,7 +5,8 @@ import { formatNumber } from '@/domain/fields/format';
 import type { FormatContext } from '@/domain/fields/model';
 import { LOCATION_PART_LABELS, LOCATION_PARTS } from '@/domain/fields/types/other';
 import type { FieldType, LocationPart, NumberFormat } from '@/domain/schema/types';
-import { OptionsEditor, type OptionDraft } from './OptionsEditor';
+import type { OptionDraft } from './options';
+import { OptionsEditor } from './OptionsEditor';
 import styles from './FieldEditor.module.scss';
 
 /** A config being edited: the shape of the type's config, loosely typed while the user edits. */
@@ -18,6 +19,9 @@ interface FieldConfigEditorProps {
   format: FormatContext;
   /** Records per select option, for the options list. */
   optionUsage?: ReadonlyMap<string, number>;
+  /** A select option typed but not added yet. */
+  newOption: string;
+  onNewOption: (name: string) => void;
   /** Name of the collection a link field points at. */
   linkTarget?: string;
 }
@@ -129,6 +133,8 @@ export function FieldConfigEditor(props: FieldConfigEditorProps) {
         <OptionsEditor
           options={(config.options as OptionDraft[] | undefined) ?? []}
           usage={props.optionUsage}
+          newName={props.newOption}
+          onNewName={props.onNewOption}
           onChange={(options) => {
             set({ options });
           }}
@@ -163,7 +169,11 @@ export function FieldConfigEditor(props: FieldConfigEditorProps) {
   }
 }
 
-export function NumberFormatEditor({ config, onChange, format }: FieldConfigEditorProps) {
+export function NumberFormatEditor({
+  config,
+  onChange,
+  format,
+}: Pick<FieldConfigEditorProps, 'config' | 'onChange' | 'format'>) {
   const style = (config.style as NumberFormat['style'] | undefined) ?? 'plain';
   const set = (patch: ConfigDraft) => {
     const next = { ...config, ...patch };
@@ -242,7 +252,10 @@ export function NumberFormatEditor({ config, onChange, format }: FieldConfigEdit
   );
 }
 
-function LocationPartsEditor({ config, onChange }: FieldConfigEditorProps) {
+function LocationPartsEditor({
+  config,
+  onChange,
+}: Pick<FieldConfigEditorProps, 'config' | 'onChange'>) {
   const parts = (config.parts as LocationPart[] | undefined) ?? [];
   return (
     <Row label="Parts">

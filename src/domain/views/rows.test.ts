@@ -39,6 +39,16 @@ describe('viewRecords', () => {
     ]);
   });
 
+  it('sorts checkboxes both ways', () => {
+    const done = { ...pages, type: 'checkbox' } as Field;
+    const docs = docWith([undefined, true as never, undefined]);
+    docs.fields = { [done.id]: done };
+    const sorted = (dir: 'asc' | 'desc') =>
+      viewRecords(docs, view([{ fieldId: done.id, dir }])).map((r) => r.id);
+    expect(sorted('asc')).toEqual(['rec_0', 'rec_2', 'rec_1']);
+    expect(sorted('desc')).toEqual(['rec_1', 'rec_0', 'rec_2']);
+  });
+
   it('sorts by a field with empty values last in both directions', () => {
     const doc = docWith([3, undefined, 1, 2]);
     expect(viewRecords(doc, view([{ fieldId: pages.id, dir: 'asc' }])).map((r) => r.id)).toEqual([

@@ -203,7 +203,7 @@ export function createDocStore() {
         const ctx: CommandContext = {
           now: new Date().toISOString(),
           newId,
-          ...(index ? { links: { index, added: new Set<string>() } } : {}),
+          ...(index ? { links: { index, added: new Map<string, Set<string>>() } } : {}),
         };
         let result: unknown;
         const [next, patches, inverse] = produceWithPatches(doc, (draft) => {

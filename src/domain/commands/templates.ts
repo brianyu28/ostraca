@@ -1,15 +1,21 @@
 /** Creating collections from a template plan (or a copied schema): one undo step. */
 import type { Draft } from 'immer';
 import { fieldType } from '../fields/registry';
-import type { DocModel } from '../model';
-import type { Field, FilterGroup, Id, SelectOption, View } from '../schema/types';
-import type { PlanCollection, TemplatePlan } from '../templates/plan';
+import { getRecord, type DocModel } from '../model';
+import type { FilterGroup, Id, SelectOption, View } from '../schema/types';
+import type { PlanCollection, PlanField, TemplatePlan } from '../templates/plan';
 import type { TemplateView } from '../templates/model';
 import { repairView } from '../views/repair';
 import { createCollection } from './collections';
 import { CommandError, defineCommand, required, type CommandContext } from './define';
-import { createField, createLinkField, reorderFields } from './fields';
-import { snapshot, uniqueFieldName } from './helpers';
+import {
+  changeFieldType,
+  createField,
+  createLinkField,
+  reorderFields,
+  updateField,
+} from './fields';
+import { checkFieldName, snapshot, uniqueFieldName } from './helpers';
 import { checkExpression, type FormulaField } from '../formulas/compile';
 import { toStored } from '../formulas/expression';
 import { createView, setViewFields, updateView } from './views';
@@ -20,17 +26,17 @@ type DraftDoc = Draft<DocModel>;
 function mapFilter(
   group: FilterGroup,
   ids: ReadonlyMap<string, Id>,
-  fields: Readonly<Record<Id, Field>>,
+  draft: DraftDoc,
 ): FilterGroup | undefined {
   const items: FilterGroup['items'] = [];
   for (const item of group.items) {
     if ('items' in item) {
-      const nested = mapFilter(item, ids, fields);
+      const nested = mapFilter(item, ids, draft);
       if (nested) items.push(nested);
       continue;
     }
     const fieldId = ids.get(item.fieldId);
-    const field = fieldId ? fields[fieldId] : undefined;
+    const field = fieldId ? draft.fields[fieldId] : undefined;
     if (!field) continue;
     let value = item.value;
     if ((field.type === 'singleSelect' || field.type === 'multiSelect') && Array.isArray(value)) {
@@ -38,6 +44,12 @@ function mapFilter(
       value = (value as string[])
         .map((v) => options.find((o) => o.id === v || o.name === v)?.id)
         .filter((v): v is string => v !== undefined);
+    }
+    // Records of the copied collection itself aren't in the copy.
+    if (field.type === 'link' && Array.isArray(value)) {
+      const target = field.config.targetCollectionId;
+      value = (value as string[]).filter((id) => getRecord(draft, target, id));
+      if (value.length === 0) continue;
     }
     items.push({ ...item, fieldId: field.id, ...(value === undefined ? {} : { value }) });
   }
@@ -47,14 +59,14 @@ function mapFilter(
 function viewChanges(
   spec: TemplateView,
   ids: ReadonlyMap<string, Id>,
-  fields: Readonly<Record<Id, Field>>,
+  draft: DraftDoc,
 ): Partial<View> {
   const changes: Partial<View> = {};
   const sorts = (spec.sorts ?? [])
     .map((s) => ({ fieldId: ids.get(s.field) ?? '', dir: s.dir }))
     .filter((s) => s.fieldId);
   if (sorts.length) changes.sorts = sorts;
-  const filter = spec.filter ? mapFilter(spec.filter, ids, fields) : undefined;
+  const filter = spec.filter ? mapFilter(spec.filter, ids, draft) : undefined;
   if (filter) changes.filter = filter;
   const groupField = spec.group ? ids.get(spec.group.field) : undefined;
   if (spec.group && groupField)
@@ -62,6 +74,8 @@ function viewChanges(
       fieldId: groupField,
       dir: spec.group.dir,
       ...(spec.group.dateBucket ? { dateBucket: spec.group.dateBucket } : {}),
+      ...(spec.group.part ? { part: spec.group.part } : {}),
+      ...(spec.group.hideEmpty ? { hideEmpty: true } : {}),
     };
   const summaries: NonNullable<View['summaries']> = {};
   for (const [key, summary] of Object.entries(spec.summaries ?? {})) {
@@ -74,7 +88,11 @@ function viewChanges(
   const boardField = spec.board ? ids.get(spec.board.field) : undefined;
   if (spec.layout === 'board' && spec.board && boardField) {
     const cardFields = cards(spec.board.cardFields);
-    changes.board = { groupFieldId: boardField, ...(cardFields.length ? { cardFields } : {}) };
+    changes.board = {
+      groupFieldId: boardField,
+      ...(cardFields.length ? { cardFields } : {}),
+      ...(spec.board.hideEmpty ? { hideEmpty: true } : {}),
+    };
   }
   const dateField = spec.calendar ? ids.get(spec.calendar.field) : undefined;
   if (spec.layout === 'calendar' && spec.calendar && dateField) {
@@ -130,7 +148,8 @@ export const createFromTemplate = defineCommand<{ plan: TemplatePlan }, Record<s
       keys.set(c.ref, ids);
       const primary = c.fields.find((f) => f.key === c.primary);
       const primaryField = required(draft.fields[collection.primaryFieldId], 'Field');
-      if (primary?.name.trim()) primaryField.name = primary.name.trim();
+      if (primary?.name.trim())
+        primaryField.name = checkFieldName(draft, id, primary.name, primaryField.id);
       ids.set(c.primary, primaryField.id);
       for (const f of c.fields) {
         if (f.key === c.primary || f.type === 'link' || f.type === 'formula') continue;
@@ -165,7 +184,7 @@ export const createFromTemplate = defineCommand<{ plan: TemplatePlan }, Record<s
         if (!target || !draft.collections[target]) continue;
         const symmetric = f.link.symmetric === true && target === collectionId;
         const backlink = !symmetric && f.link.backlink !== undefined;
-        const { fieldId } = createLinkField.run(
+        const { fieldId, inverseFieldId } = createLinkField.run(
           draft,
           {
             collectionId,
@@ -183,37 +202,26 @@ export const createFromTemplate = defineCommand<{ plan: TemplatePlan }, Record<s
           ctx,
         );
         keys.get(c.ref)?.set(f.key, fieldId);
+        const pairKey = f.link.backlink?.key;
+        if (pairKey && inverseFieldId && target === collectionId)
+          keys.get(c.ref)?.set(pairKey, inverseFieldId);
       }
     }
 
-    // Formulas, once every field they can name (backlinks included) exists. One that no longer
-    // checks (a field it uses was removed in the preview) is left out.
+    // Formulas, once every field they can name (backlinks included) exists: the ones that use
+    // other formulas wait for those. One that never checks (a field it uses was removed in the
+    // preview) is left out.
     for (const c of plan.collections) {
-      const collectionId = refs[c.ref] ?? '';
+      let waiting = c.fields.filter((f) => f.type === 'formula');
+      for (let count = -1; count !== waiting.length;) {
+        count = waiting.length;
+        waiting = waiting.filter((f) => !addFormula(draft, c, f, refs[c.ref] ?? '', keys, ctx));
+      }
       for (const f of c.fields) {
-        if (f.type !== 'formula') continue;
-        const display = typeof f.config?.expression === 'string' ? f.config.expression : '';
-        const collectionFields = Object.values(draft.fields).filter(
-          (x) => x.collectionId === collectionId,
-        );
-        const expression = toStored(display, collectionFields);
-        const probe: FormulaField = {
-          id: 'fld_templateprobe',
-          collectionId,
-          name: f.name,
-          order: 0,
-          type: 'formula',
-          config: { expression },
-          createdAt: ctx.now,
-          updatedAt: ctx.now,
-        };
-        if (!checkExpression(snapshot(draft.fields), probe, expression).ok) continue;
-        const fieldId = createField.run(
-          draft,
-          { collectionId, name: f.name, type: 'formula', config: { ...f.config, expression } },
-          ctx,
-        );
-        keys.get(c.ref)?.set(f.key, fieldId);
+        const id = keys.get(c.ref)?.get(f.key);
+        if (!id || !(f.description || f.required)) continue;
+        const changes = { description: f.description, required: f.required };
+        updateField.run(draft, { id, changes }, ctx);
       }
     }
 
@@ -237,6 +245,42 @@ export const createFromTemplate = defineCommand<{ plan: TemplatePlan }, Record<s
   },
 });
 
+/** Adds a planned formula field (or makes the title one), or returns false if it doesn't check. */
+function addFormula(
+  draft: DraftDoc,
+  c: PlanCollection,
+  f: PlanField,
+  collectionId: Id,
+  keys: ReadonlyMap<string, Map<string, Id>>,
+  ctx: CommandContext,
+): boolean {
+  const ids = keys.get(c.ref);
+  const display = typeof f.config?.expression === 'string' ? f.config.expression : '';
+  const collectionFields = Object.values(draft.fields).filter(
+    (x) => x.collectionId === collectionId,
+  );
+  const expression = toStored(display, collectionFields);
+  const titleId = f.key === c.primary ? ids?.get(f.key) : undefined;
+  const probe: FormulaField = {
+    id: titleId ?? 'fld_templateprobe',
+    collectionId,
+    name: f.name,
+    order: 0,
+    type: 'formula',
+    config: { expression },
+    createdAt: ctx.now,
+    updatedAt: ctx.now,
+  };
+  if (!checkExpression(snapshot(draft.fields), probe, expression).ok) return false;
+  const config = { ...f.config, expression };
+  if (titleId) changeFieldType.run(draft, { id: titleId, type: 'formula', config }, ctx);
+  else {
+    const input = { collectionId, name: f.name, type: 'formula' as const, config };
+    ids?.set(f.key, createField.run(draft, input, ctx));
+  }
+  return true;
+}
+
 function createViews(
   draft: DraftDoc,
   c: PlanCollection,
@@ -258,21 +302,16 @@ function createViews(
             ctx,
           );
     const hidden = new Set((spec.hidden ?? []).map((k) => ids.get(k)).filter(Boolean));
-    const fieldIds = Object.values(draft.fields)
-      .filter((f) => f.collectionId === collectionId)
+    const columns = (spec.columns ?? []).flatMap(({ field, ...column }) => {
+      const fieldId = ids.get(field);
+      return fieldId ? [{ fieldId, ...column }] : [];
+    });
+    const rest = Object.values(draft.fields)
+      .filter((f) => f.collectionId === collectionId && !columns.some((c) => c.fieldId === f.id))
       .sort((a, b) => a.order - b.order)
-      .map((f) => f.id);
-    setViewFields.run(
-      draft,
-      {
-        id: viewId,
-        fields: fieldIds.map((fieldId) =>
-          hidden.has(fieldId) ? { fieldId, hidden: true } : { fieldId },
-        ),
-      },
-      ctx,
-    );
-    const changes = viewChanges(spec, ids, draft.fields);
+      .map(({ id }) => (hidden.has(id) ? { fieldId: id, hidden: true as const } : { fieldId: id }));
+    setViewFields.run(draft, { id: viewId, fields: [...columns, ...rest] }, ctx);
+    const changes = viewChanges(spec, ids, draft);
     // Settings repair would drop (e.g. on a removed field) are left out rather than rejected.
     const view = required(draft.views[viewId], 'View');
     const repaired = repairView({ ...view, ...changes }, draft.fields);

@@ -4,6 +4,7 @@ import { Link, Redirect, useLocation, useParams } from 'wouter';
 import { collectionPath, recordPath } from '@/app/routes';
 import { CollectionIcon } from '@/components/CollectionIcon/CollectionIcon';
 import { getRecord } from '@/domain/model';
+import { useTable } from '@/features/table/tableStore';
 import { useDocStore } from '@/store/docStore';
 import { deleteRecords, duplicateRecords } from './recordActions';
 import { RecordDetails } from './RecordDetails';
@@ -16,25 +17,32 @@ export function RecordPage() {
     recordId?: string;
   }>();
   const doc = useDocStore((s) => s.doc);
+  const viewId = useTable((s) => s.viewId);
   const [, navigate] = useLocation();
   if (!doc) return null;
   const collection = doc.collections[collectionId];
   const record = getRecord(doc, collectionId, recordId);
   if (!collection) return <Redirect to="/" replace />;
-  if (!record) return <Redirect to={collectionPath(collectionId)} replace />;
+  // Back goes to the view the record was opened from.
+  const view = viewId ? doc.views[viewId] : undefined;
+  const back = collectionPath(
+    collectionId,
+    view?.collectionId === collectionId ? view.id : undefined,
+  );
+  if (!record) return <Redirect to={back} replace />;
   return (
     <div className={styles.root}>
       <div className={styles.header}>
         <ActionIcon
           component={Link}
-          href={collectionPath(collectionId)}
+          href={back}
           variant="subtle"
           color="gray"
           aria-label={`Back to ${collection.name}`}
         >
           <IconArrowLeft size={16} />
         </ActionIcon>
-        <Link href={collectionPath(collectionId)} className={styles.crumb}>
+        <Link href={back} className={styles.crumb}>
           <CollectionIcon icon={collection.icon} color={collection.color} size={15} />
           {collection.name}
         </Link>
@@ -56,7 +64,7 @@ export function RecordPage() {
             color="red"
             leftSection={<IconTrash size={14} />}
             onClick={() => {
-              if (deleteRecords(collectionId, [record.id])) navigate(collectionPath(collectionId));
+              if (deleteRecords(collectionId, [record.id])) navigate(back);
             }}
           >
             Delete

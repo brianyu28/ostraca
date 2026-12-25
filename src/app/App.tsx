@@ -10,6 +10,7 @@ import { ErrorBoundary } from '@/components/ErrorBoundary/ErrorBoundary';
 import { Toaster } from '@/components/Toaster/Toaster';
 import { ConflictDialog } from './file/ConflictDialog';
 import { UnencryptedCopyDialog } from './file/UnencryptedCopyDialog';
+import { OpenElsewhereDialog } from './file/OpenElsewhereDialog';
 import { UnlockDialog } from './file/UnlockDialog';
 import { DropboxDialog } from './file/DropboxDialog';
 import { SchemaDialogs } from '@/features/schema/SchemaDialogs';
@@ -74,6 +75,7 @@ export function App({ children }: AppProps) {
       </Router>
       <ConflictDialog />
       <UnlockDialog />
+      <OpenElsewhereDialog />
       <UnencryptedCopyDialog />
       <DropboxDialog />
       <CommandPalette />

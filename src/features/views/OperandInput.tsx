@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import type { OperandKind } from '@/domain/fields/operators';
 import { INVALID } from '@/domain/fields/model';
 import { fieldType } from '@/domain/fields/registry';
+import { computeContext } from '@/domain/computed';
 import { iterateRecords } from '@/domain/model';
 import { recordTitle } from '@/domain/records';
 import type { DatePoint, DateRangeOperand, Field } from '@/domain/schema/types';
@@ -38,34 +39,8 @@ export function OperandInput({ field, kind, value, onChange }: OperandInputProps
       );
     case 'number':
       return <NumberText field={field} value={value} onChange={onChange} />;
-    case 'numberRange': {
-      const [lo, hi] = Array.isArray(value) ? (value as [number, number]) : [undefined, undefined];
-      return (
-        <div className={styles.pair}>
-          <NumberText
-            field={field}
-            value={lo}
-            onChange={(v) => {
-              onChange(
-                typeof v === 'number' && typeof hi === 'number'
-                  ? [v, hi]
-                  : v === undefined
-                    ? undefined
-                    : [v, hi ?? v],
-              );
-            }}
-          />
-          <span className={styles.and}>and</span>
-          <NumberText
-            field={field}
-            value={hi}
-            onChange={(v) => {
-              onChange(typeof v === 'number' ? [lo ?? v, v] : undefined);
-            }}
-          />
-        </div>
-      );
-    }
+    case 'numberRange':
+      return <NumberRange field={field} value={value} onChange={onChange} />;
     case 'options':
       return field.type === 'singleSelect' || field.type === 'multiSelect' ? (
         <MultiSelect
@@ -94,6 +69,36 @@ export function OperandInput({ field, kind, value, onChange }: OperandInputProps
     case 'dateRange':
       return <DateRangeInput value={value as DateRangeOperand | undefined} onChange={onChange} />;
   }
+}
+
+/** Two ends of a range. The condition has no value until both are filled in. */
+function NumberRange({ field, value, onChange }: Omit<OperandInputProps, 'kind'>) {
+  const [ends, setEnds] = useState<readonly unknown[]>(() =>
+    Array.isArray(value) ? value : [undefined, undefined],
+  );
+  const change = (next: readonly unknown[]) => {
+    setEnds(next);
+    onChange(next.every((v) => typeof v === 'number') ? next : undefined);
+  };
+  return (
+    <div className={styles.pair}>
+      <NumberText
+        field={field}
+        value={ends[0]}
+        onChange={(v) => {
+          change([v, ends[1]]);
+        }}
+      />
+      <span className={styles.and}>and</span>
+      <NumberText
+        field={field}
+        value={ends[1]}
+        onChange={(v) => {
+          change([ends[0], v]);
+        }}
+      />
+    </div>
+  );
 }
 
 /** Number text read by the field's type ("25%", "1:30", "$12"); counts read plain numbers. */
@@ -156,14 +161,15 @@ function RecordsInput({
   onChange: (v: unknown) => void;
 }) {
   const doc = useDocStore((s) => s.doc);
+  const index = useDocStore((s) => s.index);
   const data = useMemo(
     () =>
       doc
         ? [...iterateRecords(doc, targetId)]
-            .map((r) => ({ value: r.id, label: recordTitle(doc, r) }))
+            .map((r) => ({ value: r.id, label: recordTitle(doc, r, computeContext(index)) }))
             .sort((a, b) => a.label.localeCompare(b.label))
         : [],
-    [doc, targetId],
+    [doc, index, targetId],
   );
   return (
     <MultiSelect

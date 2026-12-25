@@ -22,20 +22,21 @@ import { z } from 'zod';
 // No compiled validators: they need `new Function`, which the CSP's Trusted Types forbid (zod's
 // probe for it would log a violation).
 z.config({ jitless: true });
+import { LIMITS } from './limits';
 import { CURRENT_SCHEMA_VERSION, FILE_FORMAT } from './version';
 
 // ── Primitives ───────────────────────────────────────────────────────────────
 
 export const IdSchema = z.string().regex(/^[a-z]{3}_[0-9A-Za-z]{4,32}$/, 'Invalid id');
 export const TimestampSchema = z.iso.datetime({ offset: true });
-const NameSchema = z.string().trim().min(1).max(200);
-const DescriptionSchema = z.string().max(2000);
+const NameSchema = z.string().trim().min(1).max(LIMITS.name);
+const DescriptionSchema = z.string().max(LIMITS.description);
 /** `YYYY`, `YYYY-MM` or `YYYY-MM-DD` (validated precisely in the integrity pass). */
 const PartialDateSchema = z.string().regex(/^\d{4}(-\d{2}(-\d{2})?)?$/);
 /** A BCP 47 tag `Intl` accepts (a malformed one would make every formatter throw). */
 const LocaleSchema = z
   .string()
-  .max(100)
+  .max(LIMITS.locale)
   .refine((tag) => {
     try {
       return Intl.getCanonicalLocales(tag).length === 1;
@@ -78,7 +79,7 @@ export const CollectionSchema = z.object({
   id: IdSchema,
   name: NameSchema,
   /** Key into the curated icon set (`components/CollectionIcon`), or an emoji. */
-  icon: z.string().max(40).optional(),
+  icon: z.string().max(LIMITS.icon).optional(),
   color: ColorSchema.optional(),
   description: DescriptionSchema.optional(),
   order: z.number(),
@@ -104,7 +105,7 @@ export const NumberFormatSchema = z.object({
 
 export const SelectOptionSchema = z.object({
   id: IdSchema,
-  name: z.string().trim().min(1).max(100),
+  name: z.string().trim().min(1).max(LIMITS.optionName),
   color: ColorSchema,
   order: z.number(),
 });
@@ -165,7 +166,7 @@ export const FieldSchema = z.discriminatedUnion('type', [
     'formula',
     z.object({
       /** Field references are stored as `{fld_…}` so renames are safe. */
-      expression: z.string().max(5000),
+      expression: z.string().max(LIMITS.expression),
       /** Display format when the result is a number. */
       number: NumberFormatSchema.optional(),
     }),
@@ -185,11 +186,11 @@ type FieldSchema = z.infer<typeof FieldSchema>;
 // ── Record values ────────────────────────────────────────────────────────────
 
 export const LocationValueSchema = z.object({
-  name: z.string().max(500).optional(),
-  address: z.string().max(500).optional(),
-  city: z.string().max(200).optional(),
-  region: z.string().max(200).optional(),
-  country: z.string().max(200).optional(),
+  name: z.string().max(LIMITS.locationLine).optional(),
+  address: z.string().max(LIMITS.locationLine).optional(),
+  city: z.string().max(LIMITS.locationPart).optional(),
+  region: z.string().max(LIMITS.locationPart).optional(),
+  country: z.string().max(LIMITS.locationPart).optional(),
   lat: z.number().min(-90).max(90).optional(),
   lng: z.number().min(-180).max(180).optional(),
 });
@@ -201,7 +202,7 @@ export const DateRangeValueSchema = z.object({
 
 /** Every shape a stored value can take; which one is valid depends on the field's type. */
 export const ValueSchema = z.union([
-  z.string().max(100_000),
+  z.string().max(LIMITS.text),
   z.number(),
   z.literal(true),
   z.array(IdSchema),
@@ -241,7 +242,7 @@ export const DateRangeOperandSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('rolling'),
     direction: z.enum(['past', 'next']),
-    amount: z.number().int().min(1).max(10_000),
+    amount: z.number().int().min(1).max(LIMITS.rollingAmount),
     unit: DateUnitSchema,
     includeToday: z.literal(true).optional(),
   }),
@@ -256,7 +257,7 @@ export const DateRangeOperandSchema = z.discriminatedUnion('kind', [
 ]);
 
 export const OperandSchema = z.union([
-  z.string().max(10_000),
+  z.string().max(LIMITS.filterText),
   z.number(),
   z.boolean(),
   z.array(z.string().max(200)),
@@ -328,7 +329,7 @@ export const ViewSchema = z.object({
       dir: z.enum(['asc', 'desc']),
       dateBucket: z.enum(['day', 'week', 'month', 'year']).optional(),
       part: LocationPartSchema.optional(),
-      collapsed: z.array(z.string().max(200)).optional(),
+      collapsed: z.array(z.string().max(LIMITS.groupKey)).optional(),
       hideEmpty: z.literal(true).optional(),
     })
     .optional(),

@@ -47,6 +47,28 @@ export function newCondition(field: Field): FilterCondition {
   return withOperator(field.id, first?.[0] ?? 'isNotEmpty', first?.[1] ?? 'none');
 }
 
+const keys = new WeakMap<FilterItem, number>();
+let nextKey = 1;
+
+/**
+ * A key for an item's row in the builder. Rows hold what is being typed, so the key stays with
+ * the item when others are removed; items from `updateAt` keep the key of the one they replace.
+ */
+export function itemKey(item: FilterItem): number {
+  let key = keys.get(item);
+  if (key === undefined) {
+    key = nextKey++;
+    keys.set(item, key);
+  }
+  return key;
+}
+
+function replaceItem(items: FilterItem[], i: number, item: FilterItem): void {
+  const old = items[i];
+  if (old) keys.set(item, itemKey(old));
+  items[i] = item;
+}
+
 /** Replaces the item at a path of indexes. */
 export function updateAt(
   group: FilterGroup,
@@ -58,13 +80,13 @@ export function updateAt(
   const items = group.items.slice();
   if (rest.length === 0) {
     if (item === null) items.splice(head, 1);
-    else items[head] = item;
+    else replaceItem(items, head, item);
   } else {
     const child = items[head];
     if (!child || !('items' in child)) return group;
     const next = updateAt(child, rest, item);
     if (next.items.length === 0) items.splice(head, 1);
-    else items[head] = next;
+    else replaceItem(items, head, next);
   }
   return { ...group, items };
 }

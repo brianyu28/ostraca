@@ -4,7 +4,7 @@
  * a copy of the whole document. Exports are never encrypted; when the file is, a toast says
  * so.
  */
-import { FORMULA_ERROR, formulaValue } from '@/domain/computed';
+import { computeContext, FORMULA_ERROR, formulaValue } from '@/domain/computed';
 import { fieldType } from '@/domain/fields/registry';
 import { RAW_FORMAT } from '@/domain/fields/model';
 import { getRecord, iterateRecords } from '@/domain/model';
@@ -75,13 +75,14 @@ export function exportViewCsv(
 function plainValue(record: RecordEntity, field: Field): unknown {
   const { doc, index } = docStore.getState();
   if (!doc) return null;
+  const compute = computeContext(index);
   if (field.type === 'link')
     return (index?.linked(field, record.id) ?? [])
       .map((id) => getRecord(doc, field.config.targetCollectionId, id))
       .filter((r) => r !== undefined)
-      .map((r) => recordTitle(doc, r));
+      .map((r) => recordTitle(doc, r, compute));
   if (field.type === 'formula') {
-    const v = formulaValue(doc, field, record, { today: today() });
+    const v = formulaValue(doc, field, record, compute);
     return v === FORMULA_ERROR ? null : v;
   }
   if (field.type === 'createdTime') return record.createdAt;

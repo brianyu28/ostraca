@@ -163,4 +163,47 @@ describe('planning', () => {
     expect(board?.layout).toBe('board');
     expectIntact();
   });
+  it('copies formula titles, formulas in any order, details of fields and columns', () => {
+    const { dispatch } = store.getState();
+    const id = dispatch('createCollection', { name: 'Items' });
+    const title = doc().collections[id]!.primaryFieldId;
+    const add = (name: string, type: 'number' | 'formula', expression?: string) =>
+      dispatch('createField', {
+        collectionId: id,
+        name,
+        type,
+        ...(expression ? { config: { expression } } : {}),
+      });
+    const n = add('N', 'number');
+    const twice = add('Twice', 'formula', `{${n}} * 2`);
+    const four = add('Four', 'formula', `{${twice}} * 2`);
+    dispatch('changeFieldType', { id: title, type: 'formula', config: { expression: `{${n}}` } });
+    dispatch('updateField', { id: n, changes: { description: 'Count', required: true } });
+    dispatch('reorderFields', { collectionId: id, ids: [title, four, twice, n] });
+    dispatch('createLinkField', {
+      collectionId: id,
+      name: 'Parent',
+      targetCollectionId: id,
+      multiple: false,
+      inverseName: 'Children',
+    });
+    const view = Object.values(doc().views)[0]!;
+    const parts = view.fields.map((f) => ({ ...f, width: 120 })).reverse();
+    dispatch('setViewFields', { id: view.id, fields: parts });
+
+    dispatch('createFromTemplate', { plan: planFromCollection(doc(), id) });
+    const copied = named('Items copy')!;
+    // Fields without what differs in a copy: ids, times and what points at ids.
+    const details = (collectionId: string) => {
+      const columns = Object.values(doc().views).find((v) => v.collectionId === collectionId)!;
+      return columns.fields.map(({ fieldId, ...column }) => {
+        const { name, type, description, required } = doc().fields[fieldId]!;
+        return { name, type, description, required, ...column };
+      });
+    };
+    expect(details(copied.id)).toEqual(details(id));
+    expect(doc().fields[copied.primaryFieldId]?.type).toBe('formula');
+    expect(fieldsOf(copied.id)).toHaveLength(6);
+    expectIntact();
+  });
 });

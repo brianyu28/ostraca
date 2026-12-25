@@ -18,7 +18,7 @@ export function ConflictList({ conflicts }: { conflicts: readonly MergeConflict[
   return (
     <ul className={styles.list}>
       {shown.map((c) => (
-        <li key={`${c.collection}:${c.id}`}>
+        <li key={`${c.collection}:${c.id}:${c.resolution}`}>
           {c.collectionId ? (
             <Link href={recordPath(c.collectionId, c.id)} className={styles.link}>
               {c.label}

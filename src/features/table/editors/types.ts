@@ -2,12 +2,12 @@ import type { FormatContext, ParseContext } from '@/domain/fields/model';
 import type { Field, FileSettings, Id, Value } from '@/domain/schema/types';
 
 /**
- * What an editor produces: a value, text to parse (which may create select options), linked
+ * What an editor produces: a value, a new select option to create (with the other picks), linked
  * record ids, or a new linked record to create (with the other picks).
  */
 export type EditorChange =
   | { kind: 'value'; value: unknown }
-  | { kind: 'text'; text: string }
+  | { kind: 'createOption'; name: string; ids: Id[] }
   | { kind: 'links'; ids: Id[] }
   | { kind: 'createLinked'; title: string; ids: Id[] };
 
@@ -29,6 +29,9 @@ export interface EditorProps<F extends Field = Field> {
   settings: FileSettings;
   onCommit: (change: EditorChange | null, exit: EditorExit) => void;
   onCancel: () => void;
-  /** Save a pending change when the editor closes without Enter or Esc (default true). */
+  /**
+   * Save a pending change when the editor closes without Enter or Esc (default true). When
+   * false, only an explicit choice saves, and the editor shows a button for it.
+   */
   saveOnClose?: boolean;
 }

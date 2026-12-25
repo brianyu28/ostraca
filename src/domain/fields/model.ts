@@ -26,7 +26,11 @@ export interface FormatContext {
   dateStyle: 'medium' | 'numeric' | 'iso';
 }
 
-/** `display`: for people (locale formats, symbols). `raw`: canonical text that `parse` reads back exactly. */
+/**
+ * `display`: for people (locale formats, symbols). `raw`: complete text that reads back as the same
+ * value: written with `RAW_FORMAT` it is canonical and `parseRaw` reads it; written for a locale
+ * (its decimal separator) `parse` reads it in that locale, which is what editors start from.
+ */
 export type TextStyle = 'display' | 'raw';
 
 export interface ParseContext {
@@ -70,6 +74,11 @@ export interface FieldTypeDef<T extends FieldType = FieldType> {
   format(value: Value, field: FieldOf<T>, ctx: FormatContext, style: TextStyle): string;
   /** Reads typed or pasted text: `undefined` when blank, `INVALID` when it isn't a value. */
   parse(text: string, field: FieldOf<T>, ctx: ParseContext): Value | undefined | Invalid;
+  /**
+   * Reads raw text: the exact inverse of `format(value, field, RAW_FORMAT, 'raw')`, whatever the
+   * file's locale. For text the app wrote itself (copied cells, type changes, its CSV files).
+   */
+  parseRaw(text: string, field: FieldOf<T>): Value | undefined | Invalid;
   /** Filter operators and the kind of operand each takes. */
   operators: Readonly<Partial<Record<OperatorId, OperandKind>>>;
   /** Summaries offered for the type (footer and group headers). */
@@ -90,6 +99,7 @@ export interface AnyFieldTypeDef {
   compare(a: Value, b: Value, field: Field): number;
   format(value: Value, field: Field, ctx: FormatContext, style: TextStyle): string;
   parse(text: string, field: Field, ctx: ParseContext): Value | undefined | Invalid;
+  parseRaw(text: string, field: Field): Value | undefined | Invalid;
   operators: Readonly<Partial<Record<OperatorId, OperandKind>>>;
   summaries: readonly Summary[];
 }
@@ -100,6 +110,9 @@ export const RAW_FORMAT: FormatContext = {
   defaultCurrency: 'USD',
   dateStyle: 'iso',
 };
+
+/** Reading raw text with a type's `parse`, where the two only differ by locale. */
+export const RAW_PARSE: ParseContext = { locale: RAW_FORMAT.locale, today: '' };
 
 export const BASIC_SUMMARIES: readonly Summary[] = [
   'count',

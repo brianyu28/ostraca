@@ -5,7 +5,7 @@ import type { Field, FilterGroup, RecordEntity, View } from '../schema/types';
 import { pointSpan, rangeSpan } from './dates';
 import { evaluateView, pinRecord } from './evaluate';
 import { compileFilter, countConditions, type ViewContext } from './filter';
-import { groupRecords } from './groups';
+import { collapsedKey, groupRecords } from './groups';
 import { summarize } from './summaries';
 
 const base = { collectionId: 'col', createdAt: '', updatedAt: '' };
@@ -163,6 +163,11 @@ describe('groups and summaries', () => {
       ctx,
     );
     expect(hidden).toHaveLength(2);
+  });
+
+  it('names collapsed groups by a short stable key', () => {
+    expect(collapsedKey('opt_a')).toBe('opt_a');
+    expect(collapsedKey('rec_abc,'.repeat(40))).toBe('hash:j6uktzcpbv');
   });
 
   it('summarizes numbers, dates and checkboxes', () => {

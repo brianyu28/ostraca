@@ -5,7 +5,9 @@ import { BOARD_GROUP_TYPES, CALENDAR_DATE_TYPES } from '../fields/registry';
 import type { DocModel } from '../model';
 import type { Id, View, ViewField, ViewLayout } from '../schema/types';
 import { repairView } from '../views/repair';
-import { CommandError, defineCommand, required, tombstone } from './define';
+import { LIMITS, withSuffix } from '../schema/limits';
+import { filterProblem } from '../views/operands';
+import { checkLength, CommandError, defineCommand, required, tombstone } from './define';
 import { fieldsOf, orderAfter, snapshot, viewsOf } from './helpers';
 
 type DraftDoc = Draft<DocModel>;
@@ -32,7 +34,7 @@ function layoutOptions(draft: DraftDoc, collectionId: Id, layout: ViewLayout): P
 function checkName(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) throw new CommandError('View name is required.');
-  return trimmed.slice(0, 200);
+  return checkLength(trimmed, LIMITS.name, 'View names');
 }
 
 export const createView = defineCommand<
@@ -58,47 +60,55 @@ export const createView = defineCommand<
   },
 });
 
-export const duplicateView = defineCommand<{ id: Id }, Id>({
-  label: 'Duplicate view',
-  run(draft, { id }, { now, newId }) {
-    const source = snapshot(required(draft.views[id], 'View'));
-    const copy: View = {
-      ...structuredClone(source),
-      id: newId('view'),
-      name: `${source.name} copy`.slice(0, 200),
-      order: orderAfter(viewsOf(draft, source.collectionId), id),
-      createdAt: now,
-      updatedAt: now,
-    };
-    draft.views[copy.id] = copy;
-    return copy.id;
-  },
-});
-
 /** View settings; `undefined` removes a setting. */
 export type ViewChanges = Partial<
   Pick<View, 'name' | 'layout' | 'filter' | 'sorts' | 'group' | 'summaries' | 'board' | 'calendar'>
 >;
 
+/** `view` with settings changed, checked against its collection's fields. */
+function withChanges(draft: DraftDoc, view: View, changes: ViewChanges): View {
+  const next: View = { ...view };
+  for (const [key, value] of Object.entries(changes) as [keyof ViewChanges, unknown][]) {
+    if (value === undefined) Reflect.deleteProperty(next, key);
+    else (next as Record<string, unknown>)[key] = structuredClone(value);
+  }
+  if (changes.name !== undefined) next.name = checkName(changes.name);
+  const problem = changes.filter && filterProblem(changes.filter);
+  if (problem) throw new CommandError(problem);
+  if (next.layout === 'board' && !next.board)
+    Object.assign(next, layoutOptions(draft, view.collectionId, 'board'));
+  if (next.layout === 'calendar' && !next.calendar)
+    Object.assign(next, layoutOptions(draft, view.collectionId, 'calendar'));
+  // Settings must refer to usable fields of this collection: anything repair would change
+  // was invalid input.
+  if (repairView(next, snapshot(draft.fields)) !== next)
+    throw new CommandError('That view setting refers to a field that can’t be used there.');
+  return next;
+}
+
+/** Copies a view, with any `changes` applied to the copy. */
+export const duplicateView = defineCommand<{ id: Id; changes?: ViewChanges }, Id>({
+  label: 'Duplicate view',
+  run(draft, { id, changes = {} }, { now, newId }) {
+    const source = snapshot(required(draft.views[id], 'View'));
+    const copy: View = {
+      ...structuredClone(source),
+      id: newId('view'),
+      name: withSuffix(source.name, ' copy'),
+      order: orderAfter(viewsOf(draft, source.collectionId), id),
+      createdAt: now,
+      updatedAt: now,
+    };
+    draft.views[copy.id] = withChanges(draft, copy, changes);
+    return copy.id;
+  },
+});
+
 export const updateView = defineCommand<{ id: Id; changes: ViewChanges }>({
   label: 'Edit view',
   run(draft, { id, changes }, { now }) {
     const view = snapshot(required(draft.views[id], 'View'));
-    const next: View = { ...view };
-    for (const [key, value] of Object.entries(changes) as [keyof ViewChanges, unknown][]) {
-      if (value === undefined) Reflect.deleteProperty(next, key);
-      else (next as Record<string, unknown>)[key] = structuredClone(value);
-    }
-    if (changes.name !== undefined) next.name = checkName(changes.name);
-    if (next.layout === 'board' && !next.board)
-      Object.assign(next, layoutOptions(draft, view.collectionId, 'board'));
-    if (next.layout === 'calendar' && !next.calendar)
-      Object.assign(next, layoutOptions(draft, view.collectionId, 'calendar'));
-    // Settings must refer to usable fields of this collection: anything repair would change
-    // was invalid input.
-    if (repairView(next, snapshot(draft.fields)) !== next)
-      throw new CommandError('That view setting refers to a field that can’t be used there.');
-    draft.views[id] = { ...next, updatedAt: now };
+    draft.views[id] = { ...withChanges(draft, view, changes), updatedAt: now };
   },
 });
 

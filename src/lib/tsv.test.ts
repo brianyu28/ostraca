@@ -8,6 +8,8 @@ describe('tsv', () => {
       ['say "hi"', '', 'plain'],
     ];
     expect(parseTsv(toTsv(rows))).toEqual(rows);
+    for (const blank of [[['']], [['2'], ['']], [[''], ['']]])
+      expect(parseTsv(toTsv(blank))).toEqual(blank);
   });
 
   it('reads spreadsheet clipboard text', () => {

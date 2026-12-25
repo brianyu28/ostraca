@@ -2,6 +2,7 @@ import { clsx } from 'clsx';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { INVALID } from '@/domain/fields/model';
 import { fieldType } from '@/domain/fields/registry';
+import { ApplyButton } from './ApplyButton';
 import { editText } from './editText';
 import { exitKey, useEditorSession } from './useEditorSession';
 import type { EditorProps } from './types';
@@ -13,7 +14,7 @@ import styles from './Editors.module.scss';
  */
 export function TextEditor(props: EditorProps) {
   const { field, value, variant, parse, onCommit, onCancel } = props;
-  const original = value === undefined ? '' : editText({ field, value });
+  const original = value === undefined ? '' : editText({ field, value, parse });
   const [text, setText] = useState(() => editText(props));
   const def = fieldType(field);
   const parsed = def.parse(text, field, parse);
@@ -29,9 +30,16 @@ export function TextEditor(props: EditorProps) {
     el.style.height = `${String(el.scrollHeight + 4)}px`; // + the 2px borders
   }, [growing, text]);
   const change = invalid || text === original ? null : ({ kind: 'value', value: parsed } as const);
-  const session = useEditorSession(change, onCommit, onCancel, props.saveOnClose);
+  const session = useEditorSession(
+    change,
+    onCommit,
+    onCancel,
+    props.saveOnClose,
+    invalid ? text : null,
+  );
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return; // keys of an input method
     if (e.key === 'Escape') {
       e.preventDefault();
       session.cancel();
@@ -39,7 +47,7 @@ export function TextEditor(props: EditorProps) {
     }
     if (e.key === 'Enter' && (e.shiftKey || e.altKey) && multiline) return; // new line
     const exit = exitKey(e);
-    if (exit === undefined || e.nativeEvent.isComposing) return;
+    if (exit === undefined) return;
     e.preventDefault();
     if (invalid) return;
     session.commit(change, exit);
@@ -79,7 +87,7 @@ export function TextEditor(props: EditorProps) {
       />
     );
   }
-  return multiline ? (
+  const input = multiline ? (
     <textarea
       {...common}
       rows={Math.min(10, Math.max(4, text.split('\n').length + 1))}
@@ -95,5 +103,18 @@ export function TextEditor(props: EditorProps) {
         setText(e.currentTarget.value);
       }}
     />
+  );
+  if (props.saveOnClose !== false) return input;
+  return (
+    <>
+      {input}
+      <ApplyButton
+        blank={parsed === undefined}
+        disabled={invalid}
+        onApply={() => {
+          session.commit({ kind: 'value', value: parsed });
+        }}
+      />
+    </>
   );
 }

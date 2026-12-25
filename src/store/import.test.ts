@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import type { ImportColumn } from '@/domain/commands';
 import { inferType } from '@/domain/import';
 import { iterateRecords, type DocModel } from '@/domain/model';
 import { createEmptyDocument } from '@/domain/schema/defaults';
+import { columnNames, mappingProblems } from '@/features/import/mappings';
 import { parseCsv } from '@/lib/csv';
 import { createDocStore } from './docStore';
 
@@ -30,6 +32,26 @@ describe('inferType', () => {
     );
     expect(inferType(['a, b', 'b', 'a', 'c, a'], parse).type).toBe('multiSelect');
     expect(inferType(['one', 'two', 'three', 'four'], parse).type).toBe('text');
+  });
+
+  it('leaves codes, phone numbers, times and dates out of number fields', () => {
+    expect(inferType(['11/26/2026', '1/2/2026'], parse).type).toBe('date');
+    for (const column of [
+      ['02139', '10001'],
+      ['7:30'],
+      ['B12'],
+      ['555 123 4567'],
+      ['+15550100199'],
+    ])
+      expect(inferType(column, parse).type, column[0]).toBe('text');
+  });
+
+  it('keeps the currency amounts are written in', () => {
+    const config = (values: string[], defaultCurrency = 'USD') =>
+      inferType(values, { ...parse, defaultCurrency }).config;
+    expect(config(['€12', '€0.125'])).toMatchObject({ currency: 'EUR', decimals: 3 });
+    expect(config(['$12'], 'CAD')).toMatchObject({ currency: 'CAD' });
+    expect(inferType(['€12', '$5'], parse).type).toBe('text');
   });
 });
 
@@ -81,6 +103,55 @@ describe('importRecords', () => {
     store.getState().undo();
     expect([...iterateRecords(doc(), visits)]).toHaveLength(0);
     expect([...iterateRecords(doc(), people)]).toHaveLength(1);
+  });
+
+  it('reads a column of decimal points in a file with decimal commas', () => {
+    const result = store.getState().dispatch('importRecords', {
+      newCollection: { name: 'Books' },
+      columns: [
+        { target: { kind: 'primary' } },
+        { target: { kind: 'new', name: 'Raw', type: 'number' } },
+        { target: { kind: 'new', name: 'Typed', type: 'number' } },
+      ],
+      rows: [
+        ['A', '1234.5', '1234,5'],
+        ['B', '1.234', '1.234'],
+      ],
+      createMissingLinks: false,
+      parse: { ...parse, locale: 'de-DE' },
+    });
+    const values = [...iterateRecords(doc(), result.collectionId)].map((r) =>
+      Object.values(r.values).slice(1),
+    );
+    expect(result.invalid).toBe(0);
+    expect(values.sort()).toEqual([
+      [1.234, 1234],
+      [1234.5, 1234.5],
+    ]);
+  });
+
+  it('gives the title its name before other columns, and each field one column', () => {
+    const run = (targets: ImportColumn['target'][]) =>
+      store.getState().dispatch('importRecords', {
+        newCollection: { name: 'Books' },
+        columns: targets.map((target) => ({ target })),
+        rows: [['1', 'Dune']],
+        createMissingLinks: false,
+        parse,
+      });
+    const { collectionId } = run([
+      { kind: 'new', name: 'Name', type: 'text' },
+      { kind: 'primary', name: 'Title' },
+    ]);
+    const names = Object.values(doc().fields).filter((f) => f.collectionId === collectionId);
+    expect(names.map((f) => f.name).sort()).toEqual(['Name', 'Title']);
+    expect(() => run([{ kind: 'primary' }, { kind: 'primary' }])).toThrow(/same field/);
+
+    const headers = columnNames(['Email', 'email', '', 'x'.repeat(300)], 4);
+    expect(headers.slice(0, 3)).toEqual(['Email', 'email 2', 'Column 3']);
+    expect(headers[3]).toHaveLength(200);
+    const mapped = headers.map((name) => ({ target: 'new', name, type: 'text' as const }));
+    expect(mappingProblems(mapped, ['email']).map(Boolean)).toEqual([true, false, false, false]);
   });
 
   it('imports into a new collection', () => {

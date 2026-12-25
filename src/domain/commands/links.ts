@@ -80,7 +80,13 @@ export function changeLinks(
     }
     const [fieldId, fromId, toId] = storedLink(field, recordId, targetId);
     const key = putLink(draft, [fieldId, fromId, toId, linkTimestamp(now, added++)]);
-    ctx.links?.added.add(key);
+    if (ctx.links) {
+      for (const id of [fromId, toId]) {
+        const keys = ctx.links.added.get(id);
+        if (keys) keys.add(key);
+        else ctx.links.added.set(id, new Set([key]));
+      }
+    }
   }
 }
 

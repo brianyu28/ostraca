@@ -1,5 +1,5 @@
 import type { DocIndex } from '@/domain/aggregates/docIndex';
-import { FORMULA_ERROR, formulaValue } from '@/domain/computed';
+import { computeContext, FORMULA_ERROR, formulaValue } from '@/domain/computed';
 import type { FormatContext } from '@/domain/fields/model';
 import { formulaResultType, type FormulaField } from '@/domain/formulas/compile';
 import { ERROR_TEXT, formulaText } from '@/domain/formulas/format';
@@ -28,11 +28,12 @@ export function linkReader(
   return (record, field) => {
     if (field.type !== 'link' || !doc || !index) return [];
     const target = field.config.targetCollectionId;
+    const compute = computeContext(index);
     return index
       .linked(field, record.id)
       .map((id) => getRecord(doc, target, id))
       .filter((r) => r !== undefined)
-      .map((r) => ({ id: r.id, title: recordTitle(doc, r) }));
+      .map((r) => ({ id: r.id, title: recordTitle(doc, r, compute) }));
   };
 }
 
@@ -56,10 +57,7 @@ export function formulaReader(
 ): FormulaReader {
   return (record, field) => {
     if (!doc) return { text: '', numeric: false, error: false };
-    const value = formulaValue(doc, field, record, {
-      today,
-      linked: index ? (f, id) => index.linked(f, id) : undefined,
-    });
+    const value = formulaValue(doc, field, record, computeContext(index, today));
     if (value === FORMULA_ERROR) return { text: ERROR_TEXT, numeric: false, error: true };
     const type = formulaResultType(doc.fields, field);
     return {

@@ -1,12 +1,14 @@
 /** Importing rows of text (CSV) into a collection: one undo step. */
 import { fieldType } from '../fields/registry';
 import type { ParseContext } from '../fields/model';
+import { linkedTitles, readsAsRaw } from '../import';
 import { iterateRecords } from '../model';
 import { recordTitle } from '../records';
 import type { FieldType, Id } from '../schema/types';
 import { createCollection } from './collections';
 import { CommandError, defineCommand, required } from './define';
 import { createField } from './fields';
+import { checkFieldName, computeIn } from './helpers';
 import { createRecord, setFromText, type TextResult } from './records';
 
 export interface ImportColumn {
@@ -51,17 +53,20 @@ export const importRecords = defineCommand<ImportInput, ImportResult>({
       );
     }
     const collection = required(draft.collections[collectionId], 'Collection');
+    // The title's new name first: it can free the name another column wants.
+    for (const { target } of input.columns) {
+      if (target.kind !== 'primary' || !target.name?.trim()) continue;
+      const primary = required(draft.fields[collection.primaryFieldId], 'Field');
+      primary.name = checkFieldName(draft, collectionId, target.name, primary.id);
+    }
     const fieldIds: (Id | null)[] = input.columns.map((column) => {
       switch (column.target.kind) {
         case 'skip':
           return null;
         case 'field':
           return column.target.fieldId;
-        case 'primary': {
-          const primary = required(draft.fields[collection.primaryFieldId], 'Field');
-          if (column.target.name?.trim()) primary.name = column.target.name.trim();
-          return primary.id;
-        }
+        case 'primary':
+          return collection.primaryFieldId;
         case 'new':
           return createField.run(
             draft,
@@ -75,6 +80,9 @@ export const importRecords = defineCommand<ImportInput, ImportResult>({
           );
       }
     });
+    const targets = fieldIds.filter((id) => id !== null);
+    if (new Set(targets).size < targets.length)
+      throw new CommandError('Two columns can’t go to the same field.');
 
     // Link columns: titles matching nothing become new records in the target, if asked.
     let linkedCreated = 0;
@@ -83,24 +91,22 @@ export const importRecords = defineCommand<ImportInput, ImportResult>({
         const field = fieldId ? draft.fields[fieldId] : undefined;
         if (field?.type !== 'link') return;
         const target = field.config.targetCollectionId;
+        const compute = computeIn(draft, ctx);
         const known = new Set(
-          [...iterateRecords(draft, target)].map((r) => recordTitle(draft, r).toLowerCase()),
+          [...iterateRecords(draft, target)].map((r) =>
+            recordTitle(draft, r, compute).toLowerCase(),
+          ),
         );
         const primary = draft.collections[target]?.primaryFieldId;
+        // A title that is a formula can't be given to a new record.
+        if (!primary || !fieldType(draft.fields[primary]?.type ?? 'text').stored) return;
         for (const row of input.rows) {
           const text = row[col]?.trim() ?? '';
           if (!text || known.has(text.toLowerCase())) continue;
-          const names = field.config.multiple
-            ? text
-                .split(/[,;\n]/)
-                .map((n) => n.trim())
-                .filter(Boolean)
-            : [text];
-          for (const name of names) {
+          for (const name of linkedTitles(text, field.config.multiple === true)) {
             if (known.has(name.toLowerCase())) continue;
             known.add(name.toLowerCase());
-            if (primary && fieldType(draft.fields[primary]?.type ?? 'text').stored)
-              createRecord.run(draft, { collectionId: target, values: { [primary]: name } }, ctx);
+            createRecord.run(draft, { collectionId: target, values: { [primary]: name } }, ctx);
             linkedCreated++;
           }
         }
@@ -114,7 +120,14 @@ export const importRecords = defineCommand<ImportInput, ImportResult>({
       });
       return { texts };
     });
-    const result = setFromText.run(draft, { collectionId, rows, parse: input.parse }, ctx);
+    // Columns written with a decimal point, in a file with another number format.
+    const raw = fieldIds.filter((fieldId, col): fieldId is Id => {
+      const field = fieldId ? draft.fields[fieldId] : undefined;
+      if (!field) return false;
+      const values = input.rows.map((row) => row[col] ?? '');
+      return readsAsRaw(values, field, input.parse);
+    });
+    const result = setFromText.run(draft, { collectionId, rows, parse: input.parse, raw }, ctx);
     return { ...result, collectionId, linkedCreated };
   },
 });

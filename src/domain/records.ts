@@ -5,7 +5,6 @@ import { formulaValue, FORMULA_ERROR, type ComputeContext } from './computed';
 import { formulaResultType } from './formulas/compile';
 import { ERROR_TEXT, formulaText } from './formulas/format';
 import type { DocModel } from './model';
-import { today } from '@/lib/date';
 import type { Field, RecordEntity } from './schema/types';
 
 /** Text of a record's value for a stored field ('' when empty). */
@@ -21,11 +20,11 @@ export function valueText(
 }
 
 /** A record's title: its primary field's text (a formula's result), or "Untitled". */
-export function recordTitle(doc: DocModel, record: RecordEntity, ctx?: ComputeContext): string {
+export function recordTitle(doc: DocModel, record: RecordEntity, ctx: ComputeContext): string {
   const collection = doc.collections[record.collectionId];
   const primary = collection ? doc.fields[collection.primaryFieldId] : undefined;
   if (primary?.type === 'formula') {
-    const value = formulaValue(doc, primary, record, ctx ?? { today: today() });
+    const value = formulaValue(doc, primary, record, ctx);
     if (value === FORMULA_ERROR) return ERROR_TEXT;
     const text = formulaText(value, formulaResultType(doc.fields, primary), primary, RAW_FORMAT);
     return text || 'Untitled';

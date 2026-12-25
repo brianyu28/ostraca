@@ -1,9 +1,9 @@
 /** Numeric field types: number (with formats), rating and duration. */
 import { formatDuration, parseDuration } from '@/lib/duration';
-import { parseLocaleNumber, roundTo } from '@/lib/number';
+import { numberSeparators, parseLocaleNumber, roundTo } from '@/lib/number';
 import type { NumberFormat, Summary } from '../../schema/types';
 import { formatDecimals, formatNumber, rawNumber } from '../format';
-import { BASIC_SUMMARIES, INVALID, isRecordLike, type FieldTypeDef } from '../model';
+import { BASIC_SUMMARIES, INVALID, isRecordLike, RAW_PARSE, type FieldTypeDef } from '../model';
 import { NUMBER_OPERATORS } from '../operators';
 
 const NUMERIC_SUMMARIES: readonly Summary[] = [
@@ -66,7 +66,7 @@ export const numberType: FieldTypeDef<'number'> = {
   compare: compareNumbers,
   format: (value, field, ctx, style) =>
     style === 'raw'
-      ? rawNumber(value as number, field.config)
+      ? rawNumber(value as number, field.config, ctx.locale)
       : formatNumber(value as number, field.config, ctx),
   parse(text, field, ctx) {
     if (!text.trim()) return undefined;
@@ -77,6 +77,7 @@ export const numberType: FieldTypeDef<'number'> = {
       field.config.style === 'percent' || parsed.percent ? parsed.value / 100 : parsed.value;
     return roundForFormat(value, field.config);
   },
+  parseRaw: (text, field) => numberType.parse(text, field, RAW_PARSE),
   operators: NUMBER_OPERATORS,
   summaries: NUMERIC_SUMMARIES,
 };
@@ -109,16 +110,18 @@ export const ratingType: FieldTypeDef<'rating'> = {
     style === 'raw'
       ? `${value as number}`
       : '★'.repeat(value as number) + '☆'.repeat(field.config.max - (value as number)),
-  parse(text, field) {
+  parse(text, field, ctx) {
     const t = text.trim();
     if (!t) return undefined;
     const stars = /^[★⭐*]+☆*$/u.test(t) ? t.replace(/☆/g, '').length : null;
-    const n = stars ?? parseLocaleNumber(t.replace(/\s*\/\s*\d+$/, ''))?.value;
+    const count = t.replace(/\s*\/\s*\d+$/, '');
+    const n = stars ?? (parseLocaleNumber(count, ctx.locale) ?? parseLocaleNumber(count))?.value;
     if (n === undefined) return INVALID;
     const value = Math.round(n);
     if (value === 0) return undefined;
     return value >= 1 && value <= field.config.max ? value : INVALID;
   },
+  parseRaw: (text, field) => ratingType.parse(text, field, RAW_PARSE),
   operators: NUMBER_OPERATORS,
   summaries: [...BASIC_SUMMARIES, 'average', 'median', 'min', 'max'],
 };
@@ -145,10 +148,12 @@ export const durationType: FieldTypeDef<'duration'> = {
   compare: compareNumbers,
   format: (value, field, _ctx, style) =>
     formatDuration(value as number, style === 'raw' ? 'h:mm:ss' : field.config.display),
-  parse(text) {
+  parse(text, field, ctx) {
     if (!text.trim()) return undefined;
-    return parseDuration(text) ?? INVALID;
+    const seconds = parseDuration(text, numberSeparators(ctx.locale).decimal);
+    return durationType.normalize(seconds ?? INVALID, field);
   },
+  parseRaw: (text, field) => durationType.parse(text, field, RAW_PARSE),
   operators: NUMBER_OPERATORS,
   summaries: NUMERIC_SUMMARIES,
 };

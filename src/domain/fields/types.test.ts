@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Field, FieldOf, FieldType } from '../schema/types';
+import type { Field, FieldOf, FieldType, Value } from '../schema/types';
 import { DEFAULT_SETTINGS } from '../schema/defaults';
 import { INVALID, RAW_FORMAT, type FormatContext, type ParseContext } from './model';
 import { FIELD_TYPE_ORDER, FIELD_TYPES, fieldType } from './registry';
@@ -67,6 +67,54 @@ describe('field type registry', () => {
   });
 });
 
+describe('text that reads back', () => {
+  const option = (id: string, name: string, order: number) => ({ id, name, color: 'gray', order });
+  const options = [
+    option('opt_a', 'Food, drink', 0),
+    option('opt_b', '"Quoted"; x', 1),
+    option('opt_c', 'Plain', 2),
+  ];
+  const parts = ['city', 'region', 'country'];
+  const samples: [Field, unknown][] = [
+    [make('text', { multiline: true }), 'a,\n"b"'],
+    [make('richText'), '**bold**\n- item'],
+    [make('number', { style: 'plain' }), 1234.5],
+    [make('number', { style: 'plain' }), -1.234],
+    [make('number', { style: 'plain' }), 1.5e-7],
+    [make('number', { style: 'plain' }), 1.25e21],
+    [make('number', { style: 'percent', decimals: 2 }), 0.1234],
+    [make('number', { style: 'currency', currency: 'EUR' }), 1234.56],
+    [make('rating', { max: 5 }), 4],
+    [make('duration', { display: 'h:mm' }), 5415],
+    [make('date', { partial: true }), '2019-07'],
+    [make('dateTime'), '2026-11-26T19:30'],
+    [make('dateRange', { partial: true }), { start: '2026', end: '2026-12' }],
+    [make('singleSelect', { options }), 'opt_a'],
+    [make('multiSelect', { options }), ['opt_a']],
+    [make('multiSelect', { options }), ['opt_a', 'opt_b', 'opt_c']],
+    [make('checkbox'), true],
+    [make('url', {}), 'https://example.com/a?b=c'],
+    [make('email'), 'ada@example.com'],
+    [make('phone'), '+1 (555) 010-0199'],
+    [make('location', { parts }), { city: 'Oslo', country: 'Norway', lat: 59.91, lng: -10.75 }],
+    [make('location', { parts }), { country: 'A, B | C', address: 'x: "1" | 2, 3' }],
+    [make('location', { parts: ['city'] }), { city: 'Portland, OR' }],
+    [make('location', { parts }), { lat: 1, lng: 2 }],
+  ];
+
+  it('reads raw text back exactly, in canonical form and in each number format', () => {
+    for (const [field, value] of samples) {
+      const def = fieldType(field);
+      const raw = def.format(value as Value, field, RAW_FORMAT, 'raw');
+      expect(def.parseRaw(raw, field), raw).toEqual(value);
+      for (const locale of ['en-US', 'en-GB', 'de-DE', 'fr-FR']) {
+        const text = def.format(value as Value, field, { ...RAW_FORMAT, locale }, 'raw');
+        expect(def.parse(text, field, { ...parseCtx, locale }), `${locale} ${text}`).toEqual(value);
+      }
+    }
+  });
+});
+
 describe('text types', () => {
   it('trims text, joins lines in single-line text and treats blank as empty', () => {
     const single = make('text', {});
@@ -90,6 +138,9 @@ describe('text types', () => {
   it('cleans URLs, emails and phone numbers', () => {
     const url = make('url', {});
     expect(fieldType(url).parse('example.com/x', url, parseCtx)).toBe('https://example.com/x');
+    expect(fieldType(url).parse('example.com:8080', url, parseCtx)).toBe(
+      'https://example.com:8080',
+    );
     expect(fieldType(url).parse('javascript:alert(1)', url, parseCtx)).toBe(INVALID);
     expect(fieldType(url).format('https://www.example.com/x', url, display, 'display')).toBe(
       'example.com/x',

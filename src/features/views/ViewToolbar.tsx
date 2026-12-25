@@ -67,6 +67,7 @@ export function ViewToolbar({
   );
   const toggle = (panel: Panel) => {
     setOpen((p) => (p === panel ? null : panel));
+    setAdding(null);
   };
   const showSearch = () => {
     setSearching(true);

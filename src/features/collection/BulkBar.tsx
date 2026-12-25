@@ -1,14 +1,14 @@
 import { Button, Group, Menu } from '@mantine/core';
 import { Modal } from '@/components/Modal/Modal';
 import { IconChevronDown, IconCopy, IconPencil, IconTrash, IconX } from '@tabler/icons-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { FieldTypeIcon } from '@/components/FieldTypeIcon/FieldTypeIcon';
 import type { Field, Id } from '@/domain/schema/types';
 import { collectionFields } from '@/domain/views/repair';
 import { useFormatContext } from '@/hooks/useFormatContext';
 import { useParseContext } from '@/hooks/useParseContext';
 import { pluralize } from '@/lib/format';
-import { toastWithUndo, tryDispatch, tryRun } from '@/store/actions';
+import { toastWithUndo, tryRun } from '@/store/actions';
 import { useDocStore } from '@/store/docStore';
 import { deleteRecords, duplicateRecords } from '@/features/record/recordActions';
 import { ValueEditor } from '@/features/table/editors/ValueEditor';
@@ -37,19 +37,18 @@ export function BulkBar({ collectionId, ids }: BulkBarProps) {
     setSetting(null);
     if (!change) return;
     let ok = false;
+    let cleared = false;
     if (change.kind === 'value' || change.kind === 'links') {
       const value = change.kind === 'value' ? change.value : change.ids;
+      cleared =
+        field.type !== 'checkbox' &&
+        (value === undefined || (Array.isArray(value) && value.length === 0));
       ok = tryRun('setFieldValue', { collectionId, ids, fieldId: field.id, value });
-    } else if (change.kind === 'text') {
-      const { text } = change;
-      ok =
-        tryDispatch('setFromText', {
-          collectionId,
-          rows: ids.map((id) => ({ id, texts: { [field.id]: text } })),
-          parse,
-        }) !== undefined;
+    } else if (change.kind === 'createOption') {
+      const { name, ids: optionIds } = change;
+      ok = tryRun('pickNewOption', { collectionId, ids, fieldId: field.id, name, optionIds });
     }
-    if (ok) toastWithUndo(`Set “${field.name}” on ${count}`);
+    if (ok) toastWithUndo(`${cleared ? 'Cleared' : 'Set'} “${field.name}” on ${count}`);
   };
 
   return (
@@ -140,7 +139,7 @@ export function BulkBar({ collectionId, ids }: BulkBarProps) {
           </Group>
         ) : (
           setting && (
-            <div className={styles.bulkEditor}>
+            <BulkEditor key={setting.id}>
               <ValueEditor
                 field={setting}
                 value={undefined}
@@ -156,10 +155,33 @@ export function BulkBar({ collectionId, ids }: BulkBarProps) {
                   setSetting(null);
                 }}
               />
-            </div>
+            </BulkEditor>
           )
         )}
       </Modal>
+    </div>
+  );
+}
+
+/**
+ * Holds the dialog's editor and gives it the focus: the dialog focuses this element when it
+ * opens, which mounts the editor (it takes the focus itself, also when it opens a popover
+ * outside the dialog). Focus that lands here again goes back to where it was.
+ */
+function BulkEditor({ children }: { children: ReactNode }) {
+  const [ready, setReady] = useState(false);
+  return (
+    <div
+      className={styles.bulkEditor}
+      tabIndex={-1}
+      data-autofocus
+      onFocus={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (!ready) setReady(true);
+        else if (e.relatedTarget instanceof HTMLElement) e.relatedTarget.focus();
+      }}
+    >
+      {ready && children}
     </div>
   );
 }

@@ -4,6 +4,7 @@
  * where each link points (an existing collection, one the plan creates, or nowhere).
  */
 import type { Collection, Color, Field, FieldType, Id, View } from '../schema/types';
+import { withSuffix } from '../schema/limits';
 import { toDisplay } from '../formulas/expression';
 import { TEMPLATES_BY_KEY } from './catalog';
 import type {
@@ -23,7 +24,8 @@ export type PlanTarget =
 export interface PlanLink {
   target: PlanTarget;
   multiple: boolean;
-  backlink?: { name: string; multiple?: boolean } | undefined;
+  /** `key` names the paired field in views, when it is in the same collection. */
+  backlink?: { name: string; multiple?: boolean; key?: string } | undefined;
   symmetric?: boolean | undefined;
   /** The template a "create" choice would create (people for a "With → People" field). */
   templateKey?: string | undefined;
@@ -35,6 +37,8 @@ export interface PlanField {
   type: FieldType;
   config?: Record<string, unknown> | undefined;
   link?: PlanLink | undefined;
+  description?: string | undefined;
+  required?: true | undefined;
 }
 
 export interface PlanCollection {
@@ -42,7 +46,7 @@ export interface PlanCollection {
   name: string;
   icon?: string | undefined;
   color?: Color | undefined;
-  /** Key of the primary field (always in `fields`, always text). */
+  /** Key of the primary field (always in `fields`, text or a formula). */
   primary: string;
   fields: PlanField[];
   views: TemplateView[];
@@ -78,6 +82,7 @@ function planField(f: TemplateField): PlanField {
     name: f.name,
     type: f.type,
     ...(f.type !== 'link' && f.config ? { config: structuredClone(f.config) } : {}),
+    ...(f.type !== 'link' && f.description ? { description: f.description } : {}),
   };
 }
 
@@ -190,9 +195,14 @@ export function planFromCollection(
 ): TemplatePlan {
   const source = doc.collections[collectionId];
   if (!source) return { collections: [] };
-  const fields = Object.values(doc.fields)
+  const all = Object.values(doc.fields)
     .filter((f) => f.collectionId === collectionId)
     .sort((a, b) => a.order - b.order);
+  // Of two paired fields in this collection, the first creates the other as its backlink.
+  const fields = all.filter((f, i) => {
+    const pair = f.type === 'link' ? f.config.inverseFieldId : undefined;
+    return !all.slice(0, i).some((other) => other.id === pair);
+  });
   const keyOf = (id: Id) => id;
   const views: TemplateView[] = Object.values(doc.views)
     .filter((v) => v.collectionId === collectionId)
@@ -207,16 +217,19 @@ export function planFromCollection(
               field: keyOf(v.group.fieldId),
               dir: v.group.dir,
               ...(v.group.dateBucket ? { dateBucket: v.group.dateBucket } : {}),
+              ...(v.group.part ? { part: v.group.part } : {}),
+              ...(v.group.hideEmpty ? { hideEmpty: true as const } : {}),
             },
           }
         : {}),
-      hidden: v.fields.filter((f) => f.hidden).map((f) => keyOf(f.fieldId)),
+      columns: v.fields.map(({ fieldId, ...column }) => ({ field: keyOf(fieldId), ...column })),
       ...(v.layout === 'board' && v.board
         ? {
             layout: 'board' as const,
             board: {
               field: v.board.groupFieldId,
               ...(v.board.cardFields ? { cardFields: v.board.cardFields } : {}),
+              ...(v.board.hideEmpty ? { hideEmpty: true as const } : {}),
             },
           }
         : {}),
@@ -237,15 +250,20 @@ export function planFromCollection(
     collections: [
       {
         ref: 'main',
-        name: `${source.name} copy`,
+        name: withSuffix(source.name, ' copy'),
         icon: source.icon,
         color: source.color,
         primary: source.primaryFieldId,
-        fields: fields.map((f) => {
+        fields: fields.map((f): PlanField => {
+          const basics = {
+            key: f.id,
+            name: f.name,
+            ...(f.description ? { description: f.description } : {}),
+            ...(f.required ? { required: f.required } : {}),
+          };
           if (f.type === 'formula')
             return {
-              key: f.id,
-              name: f.name,
+              ...basics,
               type: 'formula',
               config: {
                 ...structuredClone(f.config),
@@ -254,8 +272,7 @@ export function planFromCollection(
             };
           if (f.type !== 'link')
             return {
-              key: f.id,
-              name: f.name,
+              ...basics,
               type: f.type,
               ...('config' in f ? { config: structuredClone(f.config) } : {}),
             };
@@ -263,8 +280,7 @@ export function planFromCollection(
           const inverse = f.config.inverseFieldId ? doc.fields[f.config.inverseFieldId] : undefined;
           const selfLink = f.config.targetCollectionId === collectionId;
           return {
-            key: f.id,
-            name: f.name,
+            ...basics,
             type: 'link',
             link: {
               target: selfLink
@@ -275,7 +291,9 @@ export function planFromCollection(
               ...(!symmetric && inverse?.type === 'link'
                 ? {
                     backlink: {
-                      name: `${inverse.name} copy`,
+                      ...(selfLink
+                        ? { name: inverse.name, key: inverse.id }
+                        : { name: withSuffix(inverse.name, ' copy') }),
                       multiple: inverse.config.multiple === true,
                     },
                   }

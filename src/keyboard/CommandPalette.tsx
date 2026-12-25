@@ -54,12 +54,22 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
 
+  // Commands for what has the focus (a table's fill down) are judged, and run, from there: the
+  // first render still sees the focus the palette is about to take.
+  const [origin] = useState(() => ({
+    focused: document.activeElement,
+    available: new Set(COMMANDS.filter((c) => isCommandAvailable(c.id)).map((c) => c.id)),
+  }));
+
   // Re-render when handlers attach or detach, since that changes what's available.
   useRegistryVersion();
   const collections = useDocStore((s) => s.doc?.collections);
 
   const commandItems: PaletteItem[] = COMMANDS.filter(
-    (c) => c.id !== 'app.palette' && isCommandAvailable(c.id) && matches(c.title, query),
+    (c) =>
+      c.id !== 'app.palette' &&
+      (origin.available.has(c.id) || isCommandAvailable(c.id)) &&
+      matches(c.title, query),
   ).map((c) => ({
     key: `cmd:${c.id}`,
     group: c.group,
@@ -87,11 +97,15 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
 
   const run = (item: PaletteItem) => {
     onClose();
-    // Let the modal close (and focus return) before the command runs.
-    setTimeout(item.run, 0);
+    // Let the modal close and give the focus back before the command runs.
+    setTimeout(() => {
+      if (origin.focused instanceof HTMLElement) origin.focused.focus({ preventScroll: true });
+      item.run();
+    }, 0);
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setActive((i) => Math.min(i + 1, results.length - 1));

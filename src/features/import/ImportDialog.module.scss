@@ -74,10 +74,15 @@
   }
 }
 
-.problem {
+.problem,
+.blocking {
   grid-column: 1 / -1;
   font-size: $font-xs;
   color: var(--os-warning);
+}
+
+.blocking {
+  color: var(--os-red-fg);
 }
 
 .source {

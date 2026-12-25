@@ -81,11 +81,12 @@ export interface LinkLookup {
 
 /**
  * What a command needs to read links quickly: the index as it was before the command, plus the
- * keys of links the command has added so far (removals show up as missing keys in the draft).
+ * keys of links the command has added so far, by the records at their ends (removals show up as
+ * missing keys in the draft).
  */
 export interface LinkReader {
   index: LinkLookup;
-  added: Set<string>;
+  added: Map<Id, Set<string>>;
 }
 
 /**
@@ -102,12 +103,13 @@ export function linksOf(
   const ids = reader.index
     .linked(field, recordId)
     .filter((target) => hasLink(doc, storedLinkKey(field, recordId, target)));
-  if (reader.added.size === 0) return ids;
+  const added = reader.added.get(recordId);
+  if (!added) return ids;
   const canonical = canonicalFieldId(field);
   const symmetric = isSymmetric(field);
   const forward = field.id === canonical;
   const fresh: { id: Id; key: string; created: string }[] = [];
-  for (const key of reader.added) {
+  for (const key of added) {
     const [f, from, to] = parseLinkKey(key);
     if (f !== canonical || !hasLink(doc, key)) continue;
     let other: Id | undefined;

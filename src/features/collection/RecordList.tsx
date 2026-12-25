@@ -2,6 +2,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { useMemo, useRef } from 'react';
 import { Link } from 'wouter';
 import { recordPath } from '@/app/routes';
+import { computeContext } from '@/domain/computed';
 import { fieldType } from '@/domain/fields/registry';
 import { recordTitle } from '@/domain/records';
 import type { Collection, Field, RecordEntity, View } from '@/domain/schema/types';
@@ -26,6 +27,7 @@ type Row = { kind: 'group'; group: RecordGroup } | { kind: 'record'; record: Rec
 /** The phone layout: one line per record with a short summary; tap to open it. */
 export function RecordList({ collection, records, fields, groups, view }: RecordListProps) {
   const doc = useDocStore((s) => s.doc);
+  const index = useDocStore((s) => s.index);
   const format = useFormatContext();
   const scrollerRef = useRef<HTMLDivElement>(null);
   const rows = useMemo<Row[]>(
@@ -51,6 +53,7 @@ export function RecordList({ collection, records, fields, groups, view }: Record
     overscan: 8,
   });
   if (!doc) return null;
+  const compute = computeContext(index);
   const summaryFields = fields
     .filter((f) => f.id !== collection.primaryFieldId && fieldType(f).stored)
     .slice(0, 3);
@@ -94,7 +97,7 @@ export function RecordList({ collection, records, fields, groups, view }: Record
               className={styles.listItem}
               style={{ transform: `translateY(${String(item.start)}px)` }}
             >
-              <span className={styles.listTitle}>{recordTitle(doc, record)}</span>
+              <span className={styles.listTitle}>{recordTitle(doc, record, compute)}</span>
               {summary && <span className={styles.listSummary}>{summary}</span>}
             </Link>
           );

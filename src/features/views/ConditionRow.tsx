@@ -96,6 +96,7 @@ export function ConditionRow({
       <div className={styles.operand}>
         {field && (
           <OperandInput
+            key={field.id}
             field={field}
             kind={operandKind(field, condition.operator)}
             value={condition.value}

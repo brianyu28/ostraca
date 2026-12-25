@@ -111,6 +111,17 @@ export function parseMarkdown(text: string): Block[] {
 
 const SAFE_URL = /^(https?:\/\/|mailto:)/i;
 
+/** Trailing punctuation belongs to the sentence, not the link, unless it closes a `(` in the URL. */
+function withoutTrailingPunctuation(url: string): string {
+  let end = url.length;
+  while (/[.,;:!?)\]'"]/.test(url.charAt(end - 1))) {
+    const kept = url.slice(0, end);
+    if (kept.endsWith(')') && kept.split('(').length >= kept.split(')').length) break;
+    end--;
+  }
+  return url.slice(0, end);
+}
+
 /** Parses inline markup. Unmatched markers stay as text. */
 export function parseInline(text: string): Inline[] {
   const out: Inline[] = [];
@@ -170,7 +181,7 @@ export function parseInline(text: string): Inline[] {
     )
       continue;
     if (ch === '[') {
-      const m = /^\[([^\]\n]+)\]\(([^)\s]+)\)/.exec(rest);
+      const m = /^\[([^\]\n]+)\]\(((?:\([^()\s]*\)|[^)\s])+)\)/.exec(rest);
       if (m && SAFE_URL.test(m[2] as string)) {
         flush();
         out.push({ type: 'link', href: m[2] as string, children: parseInline(m[1] as string) });
@@ -181,8 +192,7 @@ export function parseInline(text: string): Inline[] {
     if ((ch === 'h' || ch === 'H') && /^https?:\/\//i.test(rest) && !/\w/.test(text[i - 1] ?? '')) {
       const m = /^https?:\/\/[^\s<>]+/i.exec(rest);
       if (m) {
-        // Trailing punctuation belongs to the sentence, not the link.
-        const url = m[0].replace(/[.,;:!?)\]'"]+$/, '');
+        const url = withoutTrailingPunctuation(m[0]);
         flush();
         out.push({ type: 'link', href: url, children: [{ type: 'text', text: url }] });
         i += url.length;

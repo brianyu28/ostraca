@@ -186,6 +186,18 @@ textarea.growInput {
   }
 }
 
+.apply {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: $space-2;
+}
+
+.selectDropdown .apply {
+  padding: $space-1;
+  margin-top: 0;
+  border-top: 1px solid var(--os-border);
+}
+
 .richDropdown {
   display: flex;
   flex-direction: column;

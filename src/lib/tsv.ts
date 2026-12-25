@@ -7,9 +7,11 @@ function quote(cell: string): string {
   return /[\t\n\r"]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell;
 }
 
-/** Serializes rows of cells. */
+/** Serializes rows of cells. A last row of one blank cell gets a line break, so it isn't lost. */
 export function toTsv(rows: readonly (readonly string[])[]): string {
-  return rows.map((row) => row.map(quote).join('\t')).join('\n');
+  const text = rows.map((row) => row.map(quote).join('\t')).join('\n');
+  const last = rows.at(-1);
+  return last?.length === 1 && last[0] === '' ? `${text}\n` : text;
 }
 
 /** Parses clipboard text into rows of cells. A trailing line break doesn't add a row. */

@@ -38,7 +38,7 @@ describe('selection', () => {
       copyCells(rect, rows, columns, () => [
         { id: 'x', title: 'X' },
         { id: 'y', title: 'Y' },
-      ]),
+      ]).map((row) => row.map((cell) => cell.text)),
     ).toEqual([
       ['A1', 'B1', 'X, Y'],
       ['A2', '', 'X, Y'],
@@ -73,6 +73,47 @@ describe('selection', () => {
       { id: 'r1', texts: { a: 'x', b: 'x' } },
       { id: 'r2', texts: { a: 'x', b: 'x' } },
     ]);
+  });
+
+  it('pastes copied cells as values where the column can hold them', () => {
+    const select = (id: string, options: [string, string][]): Field =>
+      ({
+        ...text(id),
+        type: 'multiSelect',
+        config: { options: options.map(([o, name], order) => ({ id: o, name, order })) },
+      }) as unknown as Field;
+    const from = select('from', [['o1', 'Food, drink']]);
+    const other = select('other', [
+      ['p1', 'Else'],
+      ['p2', 'Food, drink'],
+    ]);
+    const cell = { text: 'Food, drink', field: from, value: ['o1'] };
+    const blank = { text: '', field: from, value: undefined };
+    const plan = planPaste(
+      [
+        ['Food, drink', 'Food, drink', 'Food, drink'],
+        ['', '', ''],
+      ],
+      { top: 2, bottom: 2, left: 0, right: 0 },
+      rows,
+      [from, other, text('t')],
+      {
+        copied: [
+          [cell, cell, cell],
+          [blank, blank, blank],
+        ],
+      },
+    );
+    expect(plan.rows).toEqual([
+      { id: 'r3', values: { from: ['o1'], other: ['p2'] }, texts: { t: 'Food, drink' } },
+    ]);
+  });
+
+  it('gives added rows the values the view asks for', () => {
+    const plan = planPaste([['x', '']], { top: 3, bottom: 3, left: 0, right: 0 }, rows, columns, {
+      defaults: { a: 'A', b: 'B' },
+    });
+    expect(plan.rows).toEqual([{ values: { a: 'A', b: 'B' }, texts: { a: 'x' } }]);
   });
 
   it('fills down from the top row, or from the row above a single row', () => {

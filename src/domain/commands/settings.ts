@@ -1,7 +1,9 @@
 import type { FileSettings } from '../schema/types';
+import { LIMITS } from '../schema/limits';
 import { CommandError, defineCommand } from './define';
 
 function validLocale(tag: string): boolean {
+  if (tag.length > LIMITS.locale) return false;
   try {
     return Intl.getCanonicalLocales(tag).length === 1;
   } catch {

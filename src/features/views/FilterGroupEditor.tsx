@@ -2,7 +2,7 @@ import { ActionIcon, Button, Select } from '@mantine/core';
 import { IconPlus, IconTrash } from '@tabler/icons-react';
 import type { Field, FilterGroup } from '@/domain/schema/types';
 import { ConditionRow } from './ConditionRow';
-import { addTo, MAX_DEPTH, newCondition, updateAt } from './filterDraft';
+import { addTo, itemKey, MAX_DEPTH, newCondition, updateAt } from './filterDraft';
 import styles from './ViewToolbar.module.scss';
 
 interface FilterGroupEditorProps {
@@ -48,7 +48,7 @@ export function FilterGroupEditor({ group, path, root, fields, onChange }: Filte
           );
         if ('items' in item) {
           return (
-            <div key={i} className={styles.row}>
+            <div key={itemKey(item)} className={styles.row}>
               {connector}
               <div className={styles.nested}>
                 <FilterGroupEditor
@@ -88,7 +88,7 @@ export function FilterGroupEditor({ group, path, root, fields, onChange }: Filte
         }
         return (
           <ConditionRow
-            key={i}
+            key={itemKey(item)}
             connector={connector}
             condition={item}
             fields={fields}

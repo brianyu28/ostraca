@@ -8,7 +8,7 @@
 import { useMemo } from 'react';
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
-import type { Id, View } from '@/domain/schema/types';
+import type { Field, Id, View } from '@/domain/schema/types';
 import { repairView } from '@/domain/views/repair';
 import { tryDispatch, tryRun } from './actions';
 import { docStore, useDocStore } from './docStore';
@@ -49,6 +49,25 @@ function savedView(id: Id): View | undefined {
   return docStore.getState().doc?.views[id];
 }
 
+/** The view with its draft, repaired against the current fields (one may have been deleted since). */
+function withDraft(view: View, draft: ViewDraft, fields: Readonly<Record<Id, Field>>): View {
+  const shown: View = { ...view };
+  delete shown.filter;
+  delete shown.sorts;
+  delete shown.group;
+  return repairView({ ...shown, ...draft }, fields);
+}
+
+/** The draft's settings to save, as shown. */
+function toSave(viewId: Id) {
+  const draft = viewDraftStore.getState().drafts[viewId];
+  const doc = docStore.getState().doc;
+  const view = doc?.views[viewId];
+  if (!draft || !view) return undefined;
+  const { filter, sorts, group } = withDraft(view, draft, doc.fields);
+  return { filter, sorts, group };
+}
+
 /** Whether the view has a draft that differs from the view saved in the file. */
 export function hasDraft(view: View, draft: ViewDraft | undefined): draft is ViewDraft {
   return draft !== undefined && !sameParts(draft, view);
@@ -75,28 +94,15 @@ export const viewDrafts = {
 
   /** Saves the draft to the view (one undo step). */
   save(viewId: Id) {
-    const draft = viewDraftStore.getState().drafts[viewId];
-    if (!draft) return;
-    if (
-      tryRun('updateView', {
-        id: viewId,
-        changes: { filter: draft.filter, sorts: draft.sorts, group: draft.group },
-      })
-    )
-      viewDrafts.discard(viewId);
+    const changes = toSave(viewId);
+    if (changes && tryRun('updateView', { id: viewId, changes })) viewDrafts.discard(viewId);
   },
 
-  /** Saves the draft as a copy of the view and leaves the view as saved; returns the copy's id. */
+  /** Saves the draft as a copy (one undo step) and leaves the view as saved; returns the copy's id. */
   saveAsNew(viewId: Id): Id | undefined {
-    const draft = viewDraftStore.getState().drafts[viewId];
-    if (!draft) return undefined;
-    const id = tryDispatch('duplicateView', { id: viewId });
-    if (!id) return undefined;
-    tryRun('updateView', {
-      id,
-      changes: { filter: draft.filter, sorts: draft.sorts, group: draft.group },
-    });
-    viewDrafts.discard(viewId);
+    const changes = toSave(viewId);
+    const id = changes && tryDispatch('duplicateView', { id: viewId, changes });
+    if (id) viewDrafts.discard(viewId);
     return id;
   },
 };
@@ -129,10 +135,6 @@ export function useShownView(view: View | undefined): { view: View | undefined; 
   const fields = useDocStore((s) => s.doc?.fields);
   return useMemo(() => {
     if (!view || !fields || !hasDraft(view, draft)) return { view, drafted: false };
-    const shown: View = { ...view };
-    delete shown.filter;
-    delete shown.sorts;
-    delete shown.group;
-    return { view: repairView({ ...shown, ...draft }, fields), drafted: true };
+    return { view: withDraft(view, draft, fields), drafted: true };
   }, [view, draft, fields]);
 }

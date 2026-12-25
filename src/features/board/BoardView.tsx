@@ -8,6 +8,7 @@ import {
   useSensors,
   type DragEndEvent,
 } from '@dnd-kit/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Collection, Field, Id, RecordEntity, View } from '@/domain/schema/types';
 import type { ViewContext } from '@/domain/views/filter';
@@ -15,13 +16,15 @@ import {
   boardColumns,
   columnOf,
   columnValue,
+  inCardOrder,
   movedOrder,
   type BoardColumn,
 } from '@/domain/views/board';
+import { viewRecords } from '@/domain/views/rows';
 import { useFormatContext } from '@/hooks/useFormatContext';
 import { useCommandHandlers } from '@/keyboard/useCommandHandlers';
 import { tryDispatch, tryRun } from '@/store/actions';
-import { useDocStore } from '@/store/docStore';
+import { docStore, useDocStore } from '@/store/docStore';
 import { toast } from '@/store/toastStore';
 import { tableActions, tableStore, useTable } from '@/features/table/tableStore';
 import { useReaders } from '@/features/table/useReaders';
@@ -41,6 +44,10 @@ interface BoardViewProps {
   onOpen: (id: Id) => void;
 }
 
+/** Whether a key press is for a button or link inside the board. */
+const onControl = (target: EventTarget | null) =>
+  target instanceof Element && target.closest('button, a') !== null;
+
 /**
  * The board layout: a column per value of the group field. Drag cards between columns to change
  * the value and within one to reorder (while the view isn't sorted). Arrows move between cards,
@@ -51,6 +58,7 @@ export function BoardView({ collection, view, records, context, onOpen }: BoardV
   const format = useFormatContext();
   const { links, formulas } = useReaders();
   const selected = useTable((s) => s.cursor?.row);
+  const touch = useMediaQuery('(hover: none)');
   const rootRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<Id | null>(null);
   const sensors = useSensors(
@@ -59,7 +67,7 @@ export function BoardView({ collection, view, records, context, onOpen }: BoardV
   );
 
   useEffect(() => {
-    tableActions.forView(view.id);
+    rootRef.current?.scrollTo(0, 0);
   }, [view.id]);
 
   const field = view.board && fields ? fields[view.board.groupFieldId] : undefined;
@@ -90,17 +98,19 @@ export function BoardView({ collection, view, records, context, onOpen }: BoardV
       toast('This view is sorted, so cards follow the sort.');
       return;
     }
-    // "End of a column" is before the first card of the columns after it.
-    let before = beforeId;
-    if (before === null) {
-      const index = columns.findIndex((c) => c.key === toKey);
-      before = columns.slice(index + 1).find((c) => c.records.length)?.records[0]?.id ?? null;
-    }
+    const { doc } = docStore.getState();
+    if (!doc) return;
+    const idsOf = (list: readonly RecordEntity[]) => list.map((r) => r.id);
+    const order = idsOf(inCardOrder(view, viewRecords(doc, view)));
+    const column = idsOf(columns.find((c) => c.key === toKey)?.records ?? []);
+    // The card is about to move in the page, which would drop its focus.
+    if (rootRef.current?.contains(document.activeElement))
+      rootRef.current.focus({ preventScroll: true });
     tryRun('moveCard', {
       viewId: view.id,
       recordId: id,
       ...(changesColumn ? { values: { [field.id]: columnValue(field, toKey) } } : {}),
-      ...(sorted ? {} : { cardOrder: movedOrder(columns, id, before) }),
+      ...(sorted ? {} : { cardOrder: movedOrder(order, column, id, beforeId) }),
     });
   };
 
@@ -178,7 +188,7 @@ export function BoardView({ collection, view, records, context, onOpen }: BoardV
       if (target) select(target.id);
       return;
     }
-    if (e.key === 'Enter' && selected) {
+    if (e.key === 'Enter' && selected && !e.repeat && !onControl(e.target)) {
       e.preventDefault();
       onOpen(selected);
     }
@@ -191,6 +201,7 @@ export function BoardView({ collection, view, records, context, onOpen }: BoardV
       },
       enabled: () =>
         rootRef.current?.contains(document.activeElement) === true &&
+        !onControl(document.activeElement) &&
         tableStore.getState().cursor !== null,
     },
   });
@@ -229,7 +240,8 @@ export function BoardView({ collection, view, records, context, onOpen }: BoardV
             formulas={formulas}
             selected={selected}
             dragging={dragging}
-            onSelect={select}
+            // A tap opens a card: touch has no double-click or keys to do it with.
+            onSelect={touch ? onOpen : select}
             onOpen={onOpen}
             onAdd={() => {
               const id = tryDispatch(

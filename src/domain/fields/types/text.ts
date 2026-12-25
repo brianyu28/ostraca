@@ -1,10 +1,9 @@
 /** Text-like field types: text, rich text (Markdown subset), URL, email and phone. */
+import { LIMITS } from '../../schema/limits';
 import type { FieldType, Value } from '../../schema/types';
 import { BASIC_SUMMARIES, collator, INVALID, isRecordLike, type FieldTypeDef } from '../model';
 import { TEXT_OPERATORS } from '../operators';
 import { markdownText } from '@/lib/markdown';
-
-const MAX_TEXT = 100_000;
 
 const compareText = (a: Value, b: Value) => collator.compare(a as string, b as string);
 
@@ -22,6 +21,7 @@ function stringType<T extends FieldType>(
   | 'normalize'
   | 'compare'
   | 'parse'
+  | 'parseRaw'
   | 'operators'
   | 'summaries'
 > {
@@ -30,7 +30,7 @@ function stringType<T extends FieldType>(
     if (typeof value !== 'string') return INVALID;
     if (!value.trim()) return undefined;
     const cleaned = clean(value);
-    return cleaned === null || cleaned.length > MAX_TEXT ? INVALID : cleaned;
+    return cleaned === null || cleaned.length > LIMITS.text ? INVALID : cleaned;
   };
   return {
     type,
@@ -40,6 +40,7 @@ function stringType<T extends FieldType>(
     normalize,
     compare: compareText,
     parse: (text) => normalize(text),
+    parseRaw: (text) => normalize(text),
     operators: TEXT_OPERATORS,
     summaries: BASIC_SUMMARIES,
   };
@@ -63,8 +64,11 @@ export const textType: FieldTypeDef<'text'> = {
     if (typeof value !== 'string') return INVALID;
     // Single-line text keeps pasted line breaks as spaces.
     const text = (field.config.multiline ? value : value.replace(/\s*\r?\n\s*/g, ' ')).trim();
-    return text ? text.slice(0, MAX_TEXT) : undefined;
+    if (text.length > LIMITS.text) return INVALID;
+    return text || undefined;
   },
+  parse: (text, field) => textType.normalize(text, field),
+  parseRaw: (text, field) => textType.normalize(text, field),
   isValid: (value, field) =>
     typeof value === 'string' &&
     value === value.trim() &&
@@ -85,7 +89,8 @@ export const richTextType: FieldTypeDef<'richText'> = {
 /** Adds https:// to bare domains; accepts only http(s) URLs. */
 export function cleanUrl(text: string): string | null {
   let url = text.trim();
-  if (!/^[a-z][a-z\d+.-]*:/i.test(url)) {
+  // "example.com:8080" is a host and port, not a scheme.
+  if (!/^[a-z][a-z\d+.-]*:(?!\d+([/?#]|$))/i.test(url)) {
     if (!/^[^\s/]+\.[^\s/]+/.test(url)) return null;
     url = `https://${url}`;
   }

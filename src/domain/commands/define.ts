@@ -43,6 +43,13 @@ export function required<T>(value: T | undefined, what: string): T {
   return value;
 }
 
+/** Rejects text longer than the file format allows (see `LIMITS`). */
+export function checkLength(text: string, max: number, what: string): string {
+  if (text.length > max)
+    throw new CommandError(`${what} can be up to ${max.toLocaleString('en-US')} characters.`);
+  return text;
+}
+
 /**
  * Applies a set of changes where `undefined` means "remove the field" (fields are
  * omitted rather than stored as defaults).

@@ -1,7 +1,8 @@
 import { Button, Popover, TextInput } from '@mantine/core';
 import { clsx } from 'clsx';
 import { useState } from 'react';
-import { LOCATION_PART_LABELS, locationText } from '@/domain/fields/types/other';
+import { LOCATION_PART_LABELS, LOCATION_PARTS, locationText } from '@/domain/fields/types/other';
+import { LIMITS } from '@/domain/schema/limits';
 import type { FieldOf, LocationPart, LocationValue } from '@/domain/schema/types';
 import { useEditorSession } from './useEditorSession';
 import type { EditorChange, EditorProps } from './types';
@@ -12,17 +13,25 @@ export function LocationEditor(props: EditorProps<FieldOf<'location'>>) {
   const { field, value, initial, variant, onCommit, onCancel } = props;
   const parts = field.config.parts;
   const original = (value ?? {}) as LocationValue;
-  const [draft, setDraft] = useState<LocationValue>(() =>
-    initial !== undefined ? { [parts[0] ?? 'name']: initial } : original,
+  // Parts of the value the field no longer uses aren't in the form, so they stay as they are.
+  const hidden: LocationValue = Object.fromEntries(
+    LOCATION_PARTS.filter((p) => !parts.includes(p) && original[p]).map((p) => [p, original[p]]),
   );
-  const changed = parts.some((p) => (draft[p] ?? '') !== (original[p] ?? ''));
-  const change: EditorChange | null = changed
-    ? { kind: 'value', value: { ...original, ...draft } }
-    : null;
+  const [draft, setDraft] = useState<LocationValue>(() => ({
+    ...hidden,
+    ...(initial !== undefined
+      ? { [parts[0] ?? 'name']: initial }
+      : Object.fromEntries(parts.map((p) => [p, original[p] ?? '']))),
+  }));
+  const changed = parts.some((p) => (draft[p] ?? '').trim() !== (original[p] ?? ''));
+  // The coordinates were of the previous place, so a change drops them.
+  const change: EditorChange | null = changed ? { kind: 'value', value: draft } : null;
   const session = useEditorSession(change, onCommit, onCancel, props.saveOnClose);
   const set = (part: LocationPart, text: string) => {
     setDraft((d) => ({ ...d, [part]: text }));
   };
+  // Where saving is explicit, saving nothing clears the field.
+  const clearing = props.saveOnClose === false && !locationText(draft).trim();
   return (
     <Popover
       opened
@@ -35,8 +44,7 @@ export function LocationEditor(props: EditorProps<FieldOf<'location'>>) {
       shadow="md"
       closeOnEscape={false}
       onDismiss={() => {
-        // A click outside saves, like Enter.
-        session.commit(change);
+        session.clickAway();
       }}
     >
       <Popover.Target>
@@ -49,10 +57,10 @@ export function LocationEditor(props: EditorProps<FieldOf<'location'>>) {
           className={styles.form}
           onSubmit={(e) => {
             e.preventDefault();
-            session.commit(change);
+            session.commit(clearing ? { kind: 'value', value: undefined } : change);
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') {
+            if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
               e.preventDefault();
               session.cancel();
             }
@@ -64,6 +72,9 @@ export function LocationEditor(props: EditorProps<FieldOf<'location'>>) {
               size="xs"
               label={LOCATION_PART_LABELS[part]}
               value={draft[part] ?? ''}
+              maxLength={
+                part === 'name' || part === 'address' ? LIMITS.locationLine : LIMITS.locationPart
+              }
               autoFocus={i === 0}
               onChange={(e) => {
                 set(part, e.currentTarget.value);
@@ -81,7 +92,7 @@ export function LocationEditor(props: EditorProps<FieldOf<'location'>>) {
               Cancel
             </Button>
             <Button size="xs" type="submit">
-              Save
+              {clearing ? 'Clear field' : 'Save'}
             </Button>
           </div>
         </form>

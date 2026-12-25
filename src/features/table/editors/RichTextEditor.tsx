@@ -16,6 +16,8 @@ export function RichTextEditor(props: EditorProps) {
   const change: EditorChange | null =
     text.trimEnd() === original ? null : { kind: 'value', value: text };
   const session = useEditorSession(change, onCommit, onCancel, props.saveOnClose);
+  // Where saving is explicit, saving nothing clears the field.
+  const clearing = props.saveOnClose === false && !text.trim();
   return (
     <Popover
       opened
@@ -28,8 +30,7 @@ export function RichTextEditor(props: EditorProps) {
       shadow="md"
       closeOnEscape={false}
       onDismiss={() => {
-        // A click outside saves, like Enter.
-        session.commit(change);
+        session.clickAway();
       }}
     >
       <Popover.Target>
@@ -66,6 +67,7 @@ export function RichTextEditor(props: EditorProps) {
               setText(e.currentTarget.value);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (e.key === 'Escape') {
                 e.preventDefault();
                 session.cancel();
@@ -98,10 +100,10 @@ export function RichTextEditor(props: EditorProps) {
           <Button
             size="xs"
             onClick={() => {
-              session.commit(change);
+              session.commit(clearing ? { kind: 'value', value: undefined } : change);
             }}
           >
-            Save
+            {clearing ? 'Clear field' : 'Save'}
           </Button>
         </div>
       </Popover.Dropdown>

@@ -1,12 +1,23 @@
 /** Helpers shared by the schema and record commands (they all work on Immer drafts). */
 import { current, isDraft, type Draft } from 'immer';
-import { canonicalFieldId, parseLinkKey } from '../links';
+import type { ComputeContext } from '../computed';
+import { canonicalFieldId, linksOf, parseLinkKey } from '../links';
 import { iterateLinks, removeLink, type DocModel } from '../model';
 import type { Field, Id, View } from '../schema/types';
-import { collectionFields, repairView } from '../views/repair';
-import { CommandError, tombstone } from './define';
+import { timestampDate } from '../views/dates';
+import { collectionFields, mapFilterIds, repairView } from '../views/repair';
+import { LIMITS, withSuffix } from '../schema/limits';
+import { applyChanges, checkLength, CommandError, tombstone, type CommandContext } from './define';
 
 type DraftDoc = Draft<DocModel>;
+
+/** Computes formulas and titles from the document as it is now, during a command. */
+export function computeIn(draft: DraftDoc, ctx: CommandContext): ComputeContext {
+  return {
+    today: timestampDate(ctx.now),
+    linked: (field, recordId) => linksOf(draft, field, recordId, ctx.links),
+  };
+}
 
 /** A plain snapshot of a draft value (or the value itself when it isn't a draft). */
 export function snapshot<T>(value: T): T {
@@ -44,7 +55,7 @@ export function checkFieldName(
 ): string {
   const trimmed = name.trim();
   if (!trimmed) throw new CommandError('Field name is required.');
-  if (trimmed.length > 200) throw new CommandError('Field names can be up to 200 characters.');
+  checkLength(trimmed, LIMITS.name, 'Field names');
   const taken = Object.values(draft.fields).some(
     (f) =>
       f.collectionId === collectionId &&
@@ -55,6 +66,11 @@ export function checkFieldName(
   return trimmed;
 }
 
+/** Trims a collection or field description; `undefined` when empty. */
+export function checkDescription(text: string | undefined): string | undefined {
+  return checkLength(text?.trim() ?? '', LIMITS.description, 'Descriptions') || undefined;
+}
+
 /** A unique field name based on `name` ("People", "People 2", …). */
 export function uniqueFieldName(draft: DraftDoc, collectionId: Id, name: string): string {
   const names = new Set(
@@ -62,9 +78,10 @@ export function uniqueFieldName(draft: DraftDoc, collectionId: Id, name: string)
       .filter((f) => f.collectionId === collectionId)
       .map((f) => f.name.toLowerCase()),
   );
-  let candidate = name.trim() || 'Field';
+  const base = withSuffix(name.trim() || 'Field', '');
+  let candidate = base;
   for (let n = 2; names.has(candidate.toLowerCase()); n++)
-    candidate = `${name.trim()} ${String(n)}`;
+    candidate = withSuffix(base, ` ${String(n)}`);
   return candidate;
 }
 
@@ -99,12 +116,34 @@ export function repairViews(draft: DraftDoc, collectionId: Id, now: string): voi
   }
 }
 
-/** Removes every link stored under the given canonical field ids (with tombstones). */
-export function removeLinksOfFields(draft: DraftDoc, fieldIds: ReadonlySet<Id>, now: string): void {
+/** Removes deleted options or records from the values of every view's filter. */
+export function dropFromFilters(draft: DraftDoc, gone: ReadonlySet<Id>, now: string): void {
+  if (gone.size === 0) return;
+  for (const view of Object.values(snapshot(draft.views))) {
+    if (!view.filter) continue;
+    const filter = mapFilterIds(view.filter, (id) => (gone.has(id) ? undefined : id));
+    const target = draft.views[view.id];
+    if (filter === view.filter || !target) continue;
+    applyChanges(target, { filter });
+    target.updatedAt = now;
+  }
+}
+
+/**
+ * Removes the links stored under the given canonical field ids (with tombstones): all of them, or
+ * those to the records in `to`.
+ */
+export function removeLinksOfFields(
+  draft: DraftDoc,
+  fieldIds: ReadonlySet<Id>,
+  now: string,
+  to?: ReadonlySet<Id>,
+): void {
   if (fieldIds.size === 0) return;
   // Read keys from a plain snapshot (fast) and delete through the draft.
   for (const [key] of iterateLinks({ links: snapshot(draft.links) })) {
-    if (!fieldIds.has(parseLinkKey(key)[0])) continue;
+    const [fieldId, , toId] = parseLinkKey(key);
+    if (!fieldIds.has(fieldId) || (to && !to.has(toId))) continue;
     removeLink(draft, key);
     tombstone(draft, key, now);
   }

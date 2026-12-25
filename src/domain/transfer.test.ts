@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { newId } from '@/lib/id';
 import { linkedIdsInDoc, type LinkField } from './links';
-import { countLinks, countRecords, iterateRecords, modelToFile, type DocModel } from './model';
+import {
+  countLinks,
+  countRecords,
+  getRecord,
+  iterateRecords,
+  modelToFile,
+  type DocModel,
+} from './model';
 import { checkIntegrity } from './schema/integrity';
 import { parseDocument } from './schema/document';
 import fixtureText from './schema/fixtures/v1.json?raw';
@@ -88,6 +95,39 @@ describe('collection transfer', () => {
         .map((t) => [...iterateRecords(d)].find((r) => r.id === t)?.createdAt)
         .sort();
     expect(titles(doc, copyField, copy.id)).toEqual(titles(source, withField, original.id));
+  });
+
+  it('rewrites the records in view filters and collapsed groups', () => {
+    const doc = fixture();
+    const people = byName(doc, 'People');
+    const visits = byName(doc, 'Restaurant visits');
+    const field = Object.values(doc.fields).find(
+      (f) => f.collectionId === visits && f.name === 'With',
+    ) as LinkField;
+    const view = Object.values(doc.views).find((v) => v.collectionId === visits)!;
+    const [a, b] = [...iterateRecords(doc, people)].map((r) => r.id).sort();
+    doc.views[view.id] = {
+      ...view,
+      filter: {
+        op: 'and',
+        items: [
+          { fieldId: field.id, operator: 'hasAnyOf', value: [a!, 'rec_deleted1'] },
+          { fieldId: field.id, operator: 'hasNoneOf', value: ['rec_deleted1'] },
+        ],
+      },
+      group: { fieldId: field.id, dir: 'asc', collapsed: [`${a!},${b!}`] },
+    };
+    const copied = importInto(doc, extractCollections(doc, [people, visits]));
+    const copyOf = (id: string) => {
+      const { createdAt, values } = getRecord(doc, people, id)!;
+      const name = doc.collections[people]!.primaryFieldId;
+      return copied.records.find(
+        (r) => r.createdAt === createdAt && Object.values(r.values).includes(values[name]!),
+      )!.id;
+    };
+    const copy = copied.views.find((v) => v.name === view.name && v.group)!;
+    expect(copy.filter?.items).toMatchObject([{ operator: 'hasAnyOf', value: [copyOf(a!)] }]);
+    expect(copy.group?.collapsed).toEqual([[copyOf(a!), copyOf(b!)].sort().join(',')]);
   });
 
   it('rewrites formula references to the copied fields', () => {

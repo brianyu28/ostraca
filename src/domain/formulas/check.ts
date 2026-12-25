@@ -10,8 +10,9 @@ export interface CheckInfo {
   type: FormulaType;
   /** Fields read directly. */
   deps: Set<Id>;
+  /** Whether it, or a formula it reads, uses TODAY(). */
   usesToday: boolean;
-  /** Reads links (COUNT_LINKS or a link field's titles), so it changes when links do. */
+  /** Reads links (COUNT_LINKS or a link field's titles, also through another formula). */
   usesLinks: boolean;
 }
 

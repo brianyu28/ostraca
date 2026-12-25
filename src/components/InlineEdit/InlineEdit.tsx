@@ -1,6 +1,7 @@
 import { TextInput } from '@mantine/core';
 import { clsx } from 'clsx';
 import { useState } from 'react';
+import { LIMITS } from '@/domain/schema/limits';
 import styles from './InlineEdit.module.scss';
 
 interface InlineEditProps {
@@ -54,6 +55,7 @@ export function InlineEdit({
       autoFocus
       size="xs"
       aria-label={label}
+      maxLength={LIMITS.name}
       value={draft}
       onChange={(e) => {
         setDraft(e.currentTarget.value);
@@ -67,6 +69,7 @@ export function InlineEdit({
       }}
       onBlur={commit}
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
         if (e.key === 'Enter') commit();
         if (e.key === 'Escape') {
           setEditing(false);

@@ -66,9 +66,15 @@ describe('board', () => {
       'r1',
       'r4',
     ]);
-    const columns = boardColumns(view(), status, records);
-    expect(movedOrder(columns, 'r4', 'r3')).toEqual(['r2', 'r4', 'r3', 'r1']);
-    expect(movedOrder(columns, 'r2', null)).toEqual(['r3', 'r1', 'r4', 'r2']);
+  });
+
+  it('moves a card without changing the order of the others, hidden ones included', () => {
+    const order = ['e', 'd', 'c', 'b', 'a'];
+    expect(movedOrder(order, ['c', 'a'], 'a', 'c')).toEqual(['e', 'd', 'a', 'c', 'b']);
+    // At the end of a column: after its last visible card.
+    expect(movedOrder(order, ['d', 'b'], 'e', null)).toEqual(['d', 'c', 'b', 'e', 'a']);
+    expect(movedOrder(order, ['d', 'b'], 'b', null)).toEqual(['e', 'd', 'b', 'c', 'a']);
+    expect(movedOrder(order, [], 'e', null)).toEqual(['d', 'c', 'b', 'a', 'e']);
   });
 });
 

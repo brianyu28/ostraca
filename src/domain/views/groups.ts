@@ -1,9 +1,10 @@
 /**
  * Table grouping: records split by one field's value, in the order the group setting asks for,
- * with the empty group last. Keys are strings (stored in `group.collapsed`).
+ * with the empty group last. Keys are strings (`group.collapsed` stores them through `collapsedKey`).
  */
 import { collator } from '../fields/model';
 import { locationText } from '../fields/types/other';
+import { LIMITS } from '../schema/limits';
 import type { Field, Id, LocationValue, RecordEntity, View } from '../schema/types';
 import { periodStart, valueSpan } from './dates';
 import { formulaOf } from './values';
@@ -14,6 +15,34 @@ export type GroupSetting = NonNullable<View['group']>;
 export interface RecordGroup {
   key: string;
   records: RecordEntity[];
+}
+
+/**
+ * How a group is named in `group.collapsed`: its key, or a short hash of a key too long to store
+ * (e.g. a dozen linked records).
+ */
+export function collapsedKey(key: string): string {
+  if (key.length <= LIMITS.groupKey) return key;
+  // cyrb53: stored in files, so it must never change.
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < key.length; i++) {
+    const c = key.charCodeAt(i);
+    a = Math.imul(a ^ c, 2654435761);
+    b = Math.imul(b ^ c, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return `hash:${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36)}`;
+}
+
+/** The key of a group of records linked to the same records, in whatever order. */
+const linkedKey = (ids: readonly Id[]): string =>
+  ids.length > 1 ? [...ids].sort().join(',') : (ids[0] ?? '');
+
+/** A link group's collapsed key with its record ids mapped (hashed ones can't be). */
+export function remapLinkedKey(key: string, ids: ReadonlyMap<Id, Id>): string {
+  return collapsedKey(linkedKey(key.split(',').map((id) => ids.get(id) ?? id)));
 }
 
 /** The key of a record's group ('' for no value). */
@@ -41,11 +70,17 @@ export function groupKey(
     case 'checkbox':
       return v === true ? 'true' : 'false';
     case 'link':
-      return ctx.linked(field, record.id).join(',');
+      return linkedKey(ctx.linked(field, record.id));
     case 'singleSelect':
       return typeof v === 'string' ? v : '';
     case 'multiSelect':
-      return Array.isArray(v) ? v.join(',') : '';
+      // In the options' order, which may have changed since the value was set.
+      return Array.isArray(v)
+        ? field.config.options
+            .filter((o) => v.includes(o.id))
+            .map((o) => o.id)
+            .join(',')
+        : '';
     case 'number':
     case 'rating':
     case 'duration':

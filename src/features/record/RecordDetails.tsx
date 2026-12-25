@@ -1,10 +1,11 @@
 import { ActionIcon, Tooltip, UnstyledButton } from '@mantine/core';
 import { IconMapPin, IconPencil } from '@tabler/icons-react';
 import { clsx } from 'clsx';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'wouter';
 import { FieldTypeIcon } from '@/components/FieldTypeIcon/FieldTypeIcon';
 import { Markdown } from '@/components/Markdown/Markdown';
+import { computeContext } from '@/domain/computed';
 import { getRecord } from '@/domain/model';
 import { recordTitle } from '@/domain/records';
 import { locationText } from '@/domain/fields/types/other';
@@ -19,6 +20,7 @@ import { useReaders } from '@/features/table/useReaders';
 import { CellValue } from '@/features/table/cells/CellValue';
 import { timestampText } from '@/features/table/cells/timestamp';
 import { hasEditor } from '@/features/table/editors/hasEditor';
+import type { EditorExit } from '@/features/table/editors/types';
 import { ValueEditor } from '@/features/table/editors/ValueEditor';
 import { recordPath } from '@/app/routes';
 import styles from './RecordDetails.module.scss';
@@ -38,12 +40,24 @@ export function RecordDetails({ record, variant }: RecordDetailsProps) {
   const parse = useParseContext();
   const [editing, setEditing] = useState<Id | null>(null);
   const { formulas } = useReaders();
+  const rootRef = useRef<HTMLDivElement>(null);
+  /** The field an editor closed on, and where to go from it. */
+  const [closed, setClosed] = useState<{ id: Id; exit: EditorExit } | null>(null);
+  // Closing an editor takes the focus with it: put it on the field, or for Tab the next one.
+  useEffect(() => {
+    if (!closed || editing || document.activeElement !== document.body) return;
+    const buttons = [...(rootRef.current?.querySelectorAll<HTMLElement>('[data-field]') ?? [])];
+    const i = buttons.findIndex((b) => b.dataset.field === closed.id);
+    const next = buttons[i + (closed.exit === 'right' ? 1 : closed.exit === 'left' ? -1 : 0)];
+    (next ?? buttons[i])?.focus();
+  }, [closed, editing]);
   if (!doc) return null;
   const collection = doc.collections[record.collectionId];
   if (!collection) return null;
   const fields = collectionFields(doc.fields, record.collectionId);
   const primary = doc.fields[collection.primaryFieldId];
 
+  const compute = computeContext(index);
   const linked = (field: Field) =>
     field.type === 'link' && index
       ? index
@@ -62,12 +76,14 @@ export function RecordDetails({ record, variant }: RecordDetailsProps) {
       parse={parse}
       settings={doc.settings}
       // An editor that closed because another field was picked saves late: leave that one open.
-      onCommit={(change) => {
-        if (change) applyEdit(record.collectionId, record.id, field, change, parse);
+      onCommit={(change, exit) => {
+        if (change) applyEdit(record.collectionId, record.id, field, change);
         setEditing((current) => (current === field.id ? null : current));
+        setClosed({ id: field.id, exit });
       }}
       onCancel={() => {
         setEditing((current) => (current === field.id ? null : current));
+        setClosed({ id: field.id, exit: null });
       }}
     />
   );
@@ -80,11 +96,12 @@ export function RecordDetails({ record, variant }: RecordDetailsProps) {
         <div className={clsx(styles.links, field.required && !records.length && styles.missing)}>
           {records.map((r) => (
             <Link key={r.id} href={recordPath(r.collectionId, r.id)} className={styles.linkChip}>
-              {recordTitle(doc, r)}
+              {recordTitle(doc, r, compute)}
             </Link>
           ))}
           <UnstyledButton
             className={styles.linkAdd}
+            data-field={field.id}
             aria-label={`Edit ${field.name}`}
             onClick={() => {
               setEditing(field.id);
@@ -115,13 +132,7 @@ export function RecordDetails({ record, variant }: RecordDetailsProps) {
           {...(field.type === 'checkbox' || field.type === 'rating'
             ? {
                 onSet: (v: unknown) => {
-                  applyEdit(
-                    record.collectionId,
-                    record.id,
-                    field,
-                    { kind: 'value', value: v },
-                    parse,
-                  );
+                  applyEdit(record.collectionId, record.id, field, { kind: 'value', value: v });
                 },
               }
             : {})}
@@ -133,6 +144,7 @@ export function RecordDetails({ record, variant }: RecordDetailsProps) {
     const button = (
       <UnstyledButton
         className={clsx(styles.valueButton, field.required && empty && styles.missing)}
+        data-field={field.id}
         onClick={() => {
           setEditing(field.id);
         }}
@@ -163,7 +175,7 @@ export function RecordDetails({ record, variant }: RecordDetailsProps) {
   };
 
   return (
-    <div className={clsx(styles.root, variant === 'page' && styles.page)}>
+    <div ref={rootRef} className={clsx(styles.root, variant === 'page' && styles.page)}>
       {primary && (
         <div className={styles.title}>
           {editing === primary.id ? (
@@ -171,12 +183,13 @@ export function RecordDetails({ record, variant }: RecordDetailsProps) {
           ) : (
             <UnstyledButton
               className={styles.titleButton}
+              data-field={primary.id}
               onClick={() => {
                 if (hasEditor(primary.type)) setEditing(primary.id);
               }}
               aria-label={`Edit ${primary.name}`}
             >
-              {recordTitle(doc, record)}
+              {recordTitle(doc, record, compute)}
             </UnstyledButton>
           )}
         </div>

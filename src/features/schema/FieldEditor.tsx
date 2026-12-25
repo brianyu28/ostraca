@@ -1,4 +1,5 @@
 import { Alert, Button, Checkbox, Group, Select, Textarea, TextInput } from '@mantine/core';
+import { ConfirmDialog } from '@/components/ConfirmDialog/ConfirmDialog';
 import { Modal } from '@/components/Modal/Modal';
 import { IconAlertTriangle, IconTrash } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
@@ -8,6 +9,7 @@ import { FIELD_TYPE_ORDER, fieldType } from '@/domain/fields/registry';
 import { iterateRecords } from '@/domain/model';
 import { DEFAULT_SETTINGS } from '@/domain/schema/defaults';
 import type { Field, FieldType, NumberFormat } from '@/domain/schema/types';
+import { collectionFields } from '@/domain/views/repair';
 import { useFormatContext } from '@/hooks/useFormatContext';
 import { newId } from '@/lib/id';
 import { toDisplay, toStored } from '@/domain/formulas/expression';
@@ -21,6 +23,8 @@ import { FormulaEditor } from './FormulaEditor';
 import { DeleteFieldDialog } from './DeleteFieldDialog';
 import { FieldConfigEditor, type ConfigDraft } from './FieldConfigEditor';
 import { NewLinkOptions, type LinkDraft } from './NewLinkOptions';
+import { withOption, type OptionDraft } from './options';
+import { settingsLoss, type SettingsLoss } from './settingsLoss';
 import styles from './FieldEditor.module.scss';
 
 /** Types a field can be changed to (link fields are only created new). */
@@ -58,6 +62,27 @@ function configOf(field: Field, fields: Readonly<Record<string, Field>> = {}): C
   return 'config' in field ? structuredClone(field.config) : {};
 }
 
+/**
+ * A config as the commands take it: formulas are typed with field names and stored with ids, and
+ * a link field's config is only whether it links to several records.
+ */
+function savedConfig(type: FieldType, config: ConfigDraft, fields: readonly Field[]): ConfigDraft {
+  if (type === 'link') return { multiple: config.multiple === true };
+  if (type !== 'formula') return config;
+  const expression = typeof config.expression === 'string' ? config.expression : '';
+  return { ...config, expression: toStored(expression, fields) };
+}
+
+/** Says what new settings will remove. */
+function lossText(loss: SettingsLoss, type: FieldType): string {
+  if (loss.links)
+    return `${pluralize(loss.links, 'link')} will be removed: each record keeps its oldest one.`;
+  const records = pluralize(loss.records, 'record');
+  return type === 'singleSelect' || type === 'multiSelect'
+    ? `The options you removed will be cleared from ${records}.`
+    : `The value in ${records} doesn’t fit the new settings and will be cleared.`;
+}
+
 function FieldForm({ target, onClose }: { target: FieldEditorTarget; onClose: () => void }) {
   const doc = useDocStore((s) => s.doc);
   const index = useDocStore((s) => s.index);
@@ -74,10 +99,13 @@ function FieldForm({ target, onClose }: { target: FieldEditorTarget; onClose: ()
       ? configOf(original, doc?.fields)
       : ((fieldType('text').defaultConfig({ settings, newId }) ?? {}) as ConfigDraft),
   );
+  const [newOption, setNewOption] = useState('');
   const [description, setDescription] = useState(original?.description ?? '');
   const [required, setRequired] = useState(original?.required === true);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  /** What saving would remove, while asking whether to. */
+  const [confirming, setConfirming] = useState<string | null>(null);
   const [link, setLink] = useState<LinkDraft>({
     targetCollectionId: null,
     inverseName: '',
@@ -139,7 +167,8 @@ function FieldForm({ target, onClose }: { target: FieldEditorTarget; onClose: ()
     }
   };
 
-  const save = () => {
+  /** Saves the field. Changes that remove data are confirmed first. */
+  const save = (confirmed = false) => {
     if (!original && type === 'link') {
       if (!link.targetCollectionId) {
         setError('Pick the collection to link to.');
@@ -165,17 +194,13 @@ function FieldForm({ target, onClose }: { target: FieldEditorTarget; onClose: ()
       return;
     }
     const def = fieldType(type);
-    // Formulas are typed with field names and stored with ids.
-    const saved: ConfigDraft =
-      type === 'formula'
-        ? {
-            ...config,
-            expression: toStored(
-              typeof config.expression === 'string' ? config.expression : '',
-              Object.values(doc.fields).filter((f) => f.collectionId === target.collectionId),
-            ),
-          }
+    const isSelect = type === 'singleSelect' || type === 'multiSelect';
+    // An option still in the "Add an option" box is on screen, so it's saved too.
+    const edited =
+      isSelect && newOption.trim()
+        ? { ...config, options: withOption((config.options ?? []) as OptionDraft[], newOption) }
         : config;
+    const saved = savedConfig(type, edited, collectionFields(doc.fields, target.collectionId));
     const normalized = def.normalizeConfig(saved, configCtx);
     if (type !== 'link' && typeof normalized === 'string') {
       setError(normalized);
@@ -200,6 +225,24 @@ function FieldForm({ target, onClose }: { target: FieldEditorTarget; onClose: ()
       return;
     }
     if (retyping) {
+      const next = planTypeChange(doc, original, type, saved, {
+        settings: doc.settings,
+        newId,
+        now: new Date().toISOString(),
+        ...(index ? { links: index } : {}),
+      });
+      if (!confirmed && typeof next !== 'string') {
+        const links =
+          original.type === 'link' && index
+            ? [...iterateRecords(doc, original.collectionId)].some(
+                (r) => index.linked(original, r.id).length > 0,
+              )
+            : false;
+        if (next.lost > 0 || next.partial > 0 || links) {
+          setConfirming(typeChangeText(next, original, type));
+          return;
+        }
+      }
       const result = tryDispatch('changeFieldType', {
         id: original.id,
         type,
@@ -208,20 +251,35 @@ function FieldForm({ target, onClose }: { target: FieldEditorTarget; onClose: ()
       });
       if (result === undefined) return;
       const label = fieldType(type).label;
-      if (result.lost > 0)
-        toastWithUndo(
-          `Changed “${name.trim()}” to ${label}; cleared ${pluralize(result.lost, 'value')}`,
-        );
+      const notes = [
+        result.partial ? `shortened ${pluralize(result.partial, 'value')}` : '',
+        result.lost ? `cleared ${pluralize(result.lost, 'value')}` : '',
+      ].filter(Boolean);
+      if (notes.length)
+        toastWithUndo(`Changed “${name.trim()}” to ${label}; ${notes.join(' and ')}`);
       else toast(`Changed “${name.trim()}” to ${label}`);
       onClose();
       return;
     }
-    const configChanged = JSON.stringify(config) !== JSON.stringify(configOf(original, doc.fields));
-    const ok = tryRun('updateField', {
-      id: original.id,
-      changes: { ...basics, ...(configChanged ? { config: saved } : {}) },
-    });
-    if (ok) onClose();
+    const configChanged = JSON.stringify(edited) !== JSON.stringify(configOf(original, doc.fields));
+    const changes = { ...basics, ...(configChanged ? { config: saved } : {}) };
+    const loss =
+      configChanged && index
+        ? settingsLoss(doc, index, original.id, changes)
+        : { records: 0, links: 0 };
+    const removes = loss.records > 0 || loss.links > 0;
+    if (removes && !confirmed) {
+      setConfirming(lossText(loss, type));
+      return;
+    }
+    if (!tryRun('updateField', { id: original.id, changes })) return;
+    if (removes)
+      toastWithUndo(
+        loss.links
+          ? `Changed “${name.trim()}”; removed ${pluralize(loss.links, 'link')}`
+          : `Changed “${name.trim()}”; cleared values in ${pluralize(loss.records, 'record')}`,
+      );
+    onClose();
   };
 
   const typeOptions = (
@@ -311,6 +369,11 @@ function FieldForm({ target, onClose }: { target: FieldEditorTarget; onClose: ()
             }}
             format={format}
             optionUsage={optionUsage}
+            newOption={newOption}
+            onNewOption={(option) => {
+              setNewOption(option);
+              setError(null);
+            }}
             {...(linkTarget ? { linkTarget } : {})}
           />
         )}
@@ -374,6 +437,22 @@ function FieldForm({ target, onClose }: { target: FieldEditorTarget; onClose: ()
           onDeleted={onClose}
         />
       )}
+      {original && (
+        <ConfirmDialog
+          opened={confirming !== null}
+          title={`Change “${original.name}”?`}
+          confirmLabel="Change field"
+          danger
+          onClose={() => {
+            setConfirming(null);
+          }}
+          onConfirm={() => {
+            save(true);
+          }}
+        >
+          {confirming} You can undo this.
+        </ConfirmDialog>
+      )}
     </form>
   );
 }
@@ -382,6 +461,24 @@ interface TypeChangeNoticeProps {
   plan: TypeChangePlan | { error: string };
   from: Field | undefined;
   to: FieldType;
+}
+
+function typeChangeText(plan: TypeChangePlan, from: Field | undefined, to: FieldType): string {
+  const label = fieldType(to).label.toLowerCase();
+  const parts: string[] = [];
+  if (plan.converted) parts.push(`${pluralize(plan.converted, 'value')} will convert to ${label}`);
+  if (plan.partial)
+    parts.push(`${pluralize(plan.partial, 'value')} will keep only part of what they hold`);
+  if (plan.lost)
+    parts.push(`${pluralize(plan.lost, 'value')} can’t be converted and will be cleared`);
+  if (from?.type === 'link')
+    parts.push(
+      from.config.inverseFieldId && from.config.inverseFieldId !== from.id
+        ? 'the links and the backlink field will be removed'
+        : 'the links will be removed',
+    );
+  if (parts.length === 0) parts.push('No records have a value yet');
+  return `${parts.join('; ')}.`;
 }
 
 /** Says what a type change will do to existing values before it's saved. */
@@ -393,19 +490,7 @@ function TypeChangeNotice({ plan, from, to }: TypeChangeNoticeProps) {
       </Alert>
     );
   }
-  const label = fieldType(to).label.toLowerCase();
-  const parts: string[] = [];
-  if (plan.converted) parts.push(`${pluralize(plan.converted, 'value')} will convert to ${label}`);
-  if (plan.lost)
-    parts.push(`${pluralize(plan.lost, 'value')} can’t be converted and will be cleared`);
-  if (from?.type === 'link')
-    parts.push(
-      from.config.inverseFieldId && from.config.inverseFieldId !== from.id
-        ? 'the links and the backlink field will be removed'
-        : 'the links will be removed',
-    );
-  if (parts.length === 0) parts.push('No records have a value yet');
-  const lost = plan.lost > 0 || from?.type === 'link';
+  const lost = plan.lost > 0 || plan.partial > 0 || from?.type === 'link';
   return (
     <Alert
       color={lost ? 'orange' : 'gray'}
@@ -413,7 +498,7 @@ function TypeChangeNotice({ plan, from, to }: TypeChangeNoticeProps) {
       icon={lost ? <IconAlertTriangle size={16} /> : undefined}
       className={styles.notice}
     >
-      {parts.join('; ')}.
+      {typeChangeText(plan, from, to)}
       {plan.lostExamples.length > 0 && (
         <span className={styles.examples}>
           {' '}

@@ -1,8 +1,9 @@
 /** Record commands. Values are normalized by their field's type; links go through `links.ts`. */
 import { original, type Draft } from 'immer';
+import { splitList } from '@/lib/list';
 import { fieldType } from '../fields/registry';
 import { INVALID, type ParseContext } from '../fields/model';
-import { normalizeOptions, optionByName, splitMulti } from '../fields/types/select';
+import { namesInText, normalizeOptions, optionByName } from '../fields/types/select';
 import { linksOf, linkTimestamp, storedLinkKey, type LinkField } from '../links';
 import {
   getRecord,
@@ -15,6 +16,7 @@ import {
 import { recordTitle } from '../records';
 import type { Field, Id, RecordEntity, Value } from '../schema/types';
 import { CommandError, defineCommand, required, tombstone, type CommandContext } from './define';
+import { computeIn, dropFromFilters, removeLinksOfFields } from './helpers';
 import { changeLinks, linkFieldOf } from './links';
 
 type DraftDoc = Draft<DocModel>;
@@ -172,6 +174,8 @@ export const editRecords = defineCommand<{
 export interface TextRow {
   /** The record to change; a new record is created when absent. */
   id?: Id;
+  /** Values per field, set before the texts (cells copied within the app). */
+  values?: Record<Id, unknown>;
   /** Typed or pasted text per field ('' clears). */
   texts: Record<Id, string>;
 }
@@ -186,16 +190,21 @@ export interface TextResult {
 }
 
 /**
- * Sets values from text, parsed by each field's type, as one undo step: pasting a range, or
- * typing a new option into a select. Unknown select names become new options; text that
- * isn't a value of its field is skipped and counted. Calculated and link fields are skipped.
+ * Sets values from text, parsed by each field's type, as one undo step (pasting a range). Unknown select names become new options; text that
+ * isn't a value of its field is skipped and counted. Calculated fields are skipped. Text the
+ * app wrote itself (`RAW_FORMAT`) reads back exactly when `raw` names its fields (or is 'all').
  */
 export const setFromText = defineCommand<
-  { collectionId: Id; rows: readonly TextRow[]; parse: ParseContext },
+  {
+    collectionId: Id;
+    rows: readonly TextRow[];
+    parse: ParseContext;
+    raw?: 'all' | readonly Id[] | undefined;
+  },
   TextResult
 >({
   label: 'Edit records',
-  run(draft, { collectionId, rows, parse }, ctx) {
+  run(draft, { collectionId, rows, parse, raw = [] }, ctx) {
     const { now, newId } = ctx;
     required(draft.collections[collectionId], 'Collection');
     const result: TextResult = { created: [], invalid: 0, addedOptions: 0 };
@@ -213,12 +222,13 @@ export const setFromText = defineCommand<
         record = getRecord(draft, collectionId, row.id);
       }
       if (!record) throw new CommandError('Record not found');
+      if (row.values) applyValues(draft, record, row.values, ctx);
       for (const [fieldId, text] of Object.entries(row.texts)) {
         const field = draft.fields[fieldId];
         if (field?.collectionId !== collectionId)
           throw new CommandError('That field is not in this collection.');
         if (field.type === 'link') {
-          const ids = linkIdsFromText(draft, field, text, titles);
+          const ids = linkIdsFromText(draft, field, text, titles, ctx);
           if (ids === null || (!field.config.multiple && ids.length > 1)) {
             result.invalid++;
             continue;
@@ -234,11 +244,18 @@ export const setFromText = defineCommand<
         }
         if (!fieldType(field).stored) continue;
         if (field.type === 'singleSelect' || field.type === 'multiSelect') {
-          const names = field.type === 'multiSelect' ? splitMulti(text) : [text.trim()];
-          const missing = names.filter((n) => n && !optionByName(field.config.options, n));
+          const { options } = field.config;
+          const names = field.type === 'multiSelect' ? namesInText(text, options) : [text.trim()];
+          const seen = new Set<string>();
+          const missing = names.filter((n) => {
+            const key = n.toLowerCase();
+            if (!n || seen.has(key) || optionByName(options, n)) return false;
+            seen.add(key);
+            return true;
+          });
           if (missing.length) {
             const config = normalizeOptions(
-              { options: [...field.config.options, ...missing.map((name) => ({ name }))] },
+              { options: [...options, ...missing.map((name) => ({ name }))] },
               { settings: draft.settings, newId },
             );
             if (typeof config === 'string') {
@@ -249,7 +266,11 @@ export const setFromText = defineCommand<
             result.addedOptions += missing.length;
           }
         }
-        const value = fieldType(field).parse(text, field, parse);
+        const def = fieldType(field);
+        const value =
+          raw === 'all' || raw.includes(fieldId)
+            ? def.parseRaw(text, field)
+            : def.parse(text, field, parse);
         if (value === INVALID) {
           result.invalid++;
           continue;
@@ -273,6 +294,7 @@ function linkIdsFromText(
   field: LinkField,
   text: string,
   cache: Map<Id, Map<string, Id>>,
+  ctx: CommandContext,
 ): Id[] | null {
   const trimmed = text.trim();
   if (!trimmed) return [];
@@ -283,8 +305,9 @@ function linkIdsFromText(
     const records = [...iterateRecords(draft, target)].sort((a, b) =>
       a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0,
     );
+    const compute = computeIn(draft, ctx);
     for (const r of records) {
-      const key = recordTitle(draft, r).toLowerCase();
+      const key = recordTitle(draft, r, compute).toLowerCase();
       if (!byTitle.has(key)) byTitle.set(key, r.id);
     }
     cache.set(target, byTitle);
@@ -292,16 +315,47 @@ function linkIdsFromText(
   const whole = byTitle.get(trimmed.toLowerCase());
   if (whole) return [whole];
   const ids: Id[] = [];
-  for (const name of trimmed
-    .split(/[,;\n]/)
-    .map((n) => n.trim())
-    .filter(Boolean)) {
+  for (const name of splitList(trimmed)) {
     const id = byTitle.get(name.toLowerCase());
     if (!id) return null;
     ids.push(id);
   }
   return ids;
 }
+
+/**
+ * Adds an option to a select field and picks it on records, in one undo step. A multi-select
+ * also gets `optionIds` (the other picks made in the same editor).
+ */
+export const pickNewOption = defineCommand<{
+  collectionId: Id;
+  ids: readonly Id[];
+  fieldId: Id;
+  name: string;
+  optionIds?: readonly Id[];
+}>({
+  label: 'Edit records',
+  run(draft, { collectionId, ids, fieldId, name, optionIds = [] }, ctx) {
+    const { now, newId } = ctx;
+    const field = editableField(draft, collectionId, fieldId);
+    if (field.type !== 'singleSelect' && field.type !== 'multiSelect')
+      throw new CommandError(`“${field.name}” has no options.`);
+    const config = normalizeOptions(
+      { options: [...field.config.options, { name }] },
+      { settings: draft.settings, newId },
+    );
+    if (typeof config === 'string') throw new CommandError(config);
+    field.config = config;
+    field.updatedAt = now;
+    const added = config.options.at(-1)?.id;
+    const value = field.type === 'multiSelect' ? [...optionIds, added] : added;
+    for (const id of ids) {
+      const record = required(getRecord(draft, collectionId, id), 'Record');
+      applyValues(draft, record, { [fieldId]: value }, ctx);
+      record.updatedAt = now;
+    }
+  },
+});
 
 /**
  * Creates a record in a link field's target collection, titled `title`, and links it (one undo
@@ -355,14 +409,15 @@ export const duplicateRecords = defineCommand<{ collectionId: Id; ids: readonly 
     const linkFields = Object.values(base.fields).filter(
       (f): f is LinkField => f.type === 'link' && f.collectionId === collectionId,
     );
-    return ids.map((id) => {
+    return ids.map((id, i) => {
       const source = required(getRecord(base, collectionId, id), 'Record');
+      const at = linkTimestamp(now, i); // copies keep the order of the originals
       const copy: RecordEntity = {
         id: newId('record'),
         collectionId,
         values: structuredClone(source.values),
-        createdAt: now,
-        updatedAt: now,
+        createdAt: at,
+        updatedAt: at,
       };
       putRecord(draft, copy);
       for (const field of linkFields) {
@@ -377,7 +432,7 @@ export const duplicateRecords = defineCommand<{ collectionId: Id; ids: readonly 
   },
 });
 
-/** Deletes records and their links. */
+/** Deletes records and their links, and takes them out of views’ filters. */
 export const deleteRecords = defineCommand<{ collectionId: Id; ids: readonly Id[] }>({
   label: 'Delete records',
   run(draft, { collectionId, ids }, ctx) {
@@ -395,6 +450,16 @@ export const deleteRecords = defineCommand<{ collectionId: Id; ids: readonly Id[
         }
       }
     }
+    // One-way links from other collections, which only the linking side knows about.
+    const deleted = new Set(ids);
+    const oneWay = Object.values(draft.fields).filter(
+      (f) =>
+        f.type === 'link' &&
+        f.config.targetCollectionId === collectionId &&
+        f.config.inverseFieldId === undefined,
+    );
+    removeLinksOfFields(draft, new Set(oneWay.map((f) => f.id)), now, deleted);
+    dropFromFilters(draft, deleted, now);
     for (const id of ids) {
       removeRecord(draft, collectionId, id);
       tombstone(draft, id, now);

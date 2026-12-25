@@ -3,9 +3,12 @@
  * columns the table shows, by index, and return what to dispatch.
  */
 import { fieldType } from '@/domain/fields/registry';
+import { joinList } from '@/lib/list';
 import { RAW_FORMAT } from '@/domain/fields/model';
 import type { TextRow } from '@/domain/commands';
 import type { Field, Id, RecordEntity, Value } from '@/domain/schema/types';
+import { timestampDate } from '@/domain/views/dates';
+import { valueForField, type CopiedCell } from './clipboard';
 import type { FormulaReader, LinkReader } from './linked';
 import type { CellRef } from './tableStore';
 
@@ -52,32 +55,32 @@ export function clipboardText(
   formulas?: FormulaReader,
 ): string {
   if (field.type === 'formula') return formulas?.(record, field).text ?? '';
-  if (field.type === 'link')
-    return links(record, field)
-      .map((l) => l.title)
-      .join(', ');
-  if (field.type === 'createdTime') return record.createdAt.slice(0, 10);
-  if (field.type === 'modifiedTime') return record.updatedAt.slice(0, 10);
+  if (field.type === 'link') return joinList(links(record, field).map((l) => l.title));
+  if (field.type === 'createdTime') return timestampDate(record.createdAt);
+  if (field.type === 'modifiedTime') return timestampDate(record.updatedAt);
   const value = record.values[field.id];
   return value === undefined ? '' : fieldType(field).format(value, field, RAW_FORMAT, 'raw');
 }
 
-/** The cells of a range as rows of clipboard text. */
+/** The cells of a range, as clipboard text and as values. */
 export function copyCells(
   rect: Rect,
   rows: readonly RecordEntity[],
   columns: readonly Field[],
   links: LinkReader,
   formulas?: FormulaReader,
-): string[][] {
-  const out: string[][] = [];
+): CopiedCell[][] {
+  const out: CopiedCell[][] = [];
   for (let r = rect.top; r <= rect.bottom; r++) {
     const record = rows[r];
     if (!record) continue;
     out.push(
-      columns
-        .slice(rect.left, rect.right + 1)
-        .map((f) => clipboardText(record, f, links, formulas)),
+      columns.slice(rect.left, rect.right + 1).map((field) => ({
+        text: clipboardText(record, field, links, formulas),
+        field,
+        value:
+          field.type === 'link' ? links(record, field).map((l) => l.id) : record.values[field.id],
+      })),
     );
   }
   return out;
@@ -89,27 +92,43 @@ export interface PastePlan {
   skipped: number;
   /** New rows the paste adds below the last record. */
   added: number;
+  /** Cells written to. */
+  cells: number;
+}
+
+export interface PasteOptions {
+  /** The same cells with their values, when they were copied from a table. */
+  copied?: readonly (readonly CopiedCell[])[] | null;
+  /** Values added rows start with (what the view's filter asks for). */
+  defaults?: Record<Id, unknown>;
+  /** Whether a record exists to link to. */
+  linkable?: (collectionId: Id, recordId: Id) => boolean;
 }
 
 /**
  * Where pasted cells go. A single copied cell fills the whole selected range; otherwise the
  * block is pasted at the range's top-left corner, adding rows below the last record when it
- * runs past the end. Columns past the last one are dropped.
+ * runs past the end. Columns past the last one are dropped. Cells copied from a table keep
+ * their values where the column can hold them; the rest is read from text.
  */
 export function planPaste(
   cells: readonly (readonly string[])[],
   rect: Rect,
   rows: readonly RecordEntity[],
   columns: readonly Field[],
+  { copied, defaults = {}, linkable = () => true }: PasteOptions = {},
 ): PastePlan {
-  const plan: PastePlan = { rows: [], skipped: 0, added: 0 };
+  const plan: PastePlan = { rows: [], skipped: 0, added: 0, cells: 0 };
   const single = cells.length === 1 && cells[0]?.length === 1;
   const height = single ? rect.bottom - rect.top + 1 : cells.length;
   const width = single ? rect.right - rect.left + 1 : Math.max(0, ...cells.map((r) => r.length));
   for (let i = 0; i < height; i++) {
     const record = rows[rect.top + i];
     const source = single ? cells[0] : cells[i];
+    const copiedRow = copied?.[single ? 0 : i];
     const texts: Record<Id, string> = {};
+    const values: Record<Id, unknown> = {};
+    let filled = false;
     for (let j = 0; j < width; j++) {
       const field = columns[rect.left + j];
       if (!field) break;
@@ -119,13 +138,26 @@ export function planPaste(
         if (text !== '') plan.skipped++;
         continue;
       }
-      texts[field.id] = text;
+      if (text.trim() !== '') filled = true;
+      else if (!record && field.id in defaults) continue;
+      const cell = copiedRow?.[single ? 0 : j];
+      const typed = cell && valueForField(cell, field, linkable);
+      if (typed)
+        values[field.id] =
+          field.type === 'link'
+            ? (typed.value as Id[] | undefined)?.filter((id) => id !== record?.id)
+            : typed.value;
+      else texts[field.id] = text;
     }
-    if (record) plan.rows.push({ id: record.id, texts });
-    else if (Object.values(texts).some((t) => t.trim() !== '')) {
-      plan.rows.push({ texts });
-      plan.added++;
-    }
+    if (!record && !filled) continue;
+    plan.cells += Object.keys(texts).length + Object.keys(values).length;
+    const written = record ? values : { ...defaults, ...values };
+    plan.rows.push({
+      ...(record ? { id: record.id } : {}),
+      ...(Object.keys(written).length ? { values: written } : {}),
+      texts,
+    });
+    if (!record) plan.added++;
   }
   return plan;
 }

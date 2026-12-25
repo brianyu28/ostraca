@@ -1,13 +1,14 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { clsx } from 'clsx';
 import { IconPlus } from '@tabler/icons-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'wouter';
 import { recordPath } from '@/app/routes';
+import { getRecord } from '@/domain/model';
 import { DEFAULT_SETTINGS } from '@/domain/schema/defaults';
 import type { Collection, Field, Id, RecordEntity, View } from '@/domain/schema/types';
 import type { ViewContext } from '@/domain/views/filter';
-import type { RecordGroup } from '@/domain/views/groups';
+import { collapsedKey, type RecordGroup } from '@/domain/views/groups';
 import { newRecordInput } from '@/features/views/newRecordInput';
 import { useFormatContext } from '@/hooks/useFormatContext';
 import { useParseContext } from '@/hooks/useParseContext';
@@ -22,6 +23,7 @@ import { ui } from '@/store/uiStore';
 import { duplicateRecords } from '@/features/record/recordActions';
 import { DeleteFieldDialog } from '@/features/schema/DeleteFieldDialog';
 import { applyEdit, pasteMessage } from './applyEdit';
+import { copiedCells, rememberCopy } from './clipboard';
 import { GUTTER_WIDTH, viewColumns } from './columns';
 import { useReaders } from './useReaders';
 import { hasEditor } from './editors/hasEditor';
@@ -41,7 +43,7 @@ import { GroupRow } from './GroupRow';
 import { SummaryRow } from './SummaryRow';
 import { TableHeader } from './TableHeader';
 import { TableRow, type RowHandlers } from './TableRow';
-import { tableActions, tableStore, useTable, type Editing } from './tableStore';
+import { tableActions, tableStore, useTable, type CellRef, type Editing } from './tableStore';
 import styles from './TableView.module.scss';
 
 interface TableViewProps {
@@ -61,6 +63,32 @@ interface TableViewProps {
 }
 
 const ADD_COLUMN_WIDTH = 40;
+
+const sameIds = (a: readonly Id[], b: readonly Id[]) =>
+  a.length === b.length && a.every((id, i) => id === b[i]);
+
+/**
+ * Whether a copy, cut or paste is meant for the grid: it has the focus and no text field does.
+ * After a click the browser targets the text under the pointer rather than the grid itself.
+ */
+function isGridClipboard(e: React.ClipboardEvent): boolean {
+  const grid = e.currentTarget;
+  const { target } = e;
+  if (!(target instanceof Node) || !grid.contains(target)) return false;
+  if (!grid.contains(document.activeElement) || tableStore.getState().editing) return false;
+  return !(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement);
+}
+
+/** Whether text is selected within the selected cell, or outside the cells (a summary). */
+function hasTextSelection(): boolean {
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed) return false;
+  const cellOf = (node: Node | null) =>
+    (node instanceof Element ? node : node?.parentElement)?.closest('[role="gridcell"]') ?? null;
+  const cell = cellOf(selection.anchorNode);
+  if (cell !== cellOf(selection.focusNode)) return false;
+  return cell === null || cell.getAttribute('aria-selected') === 'true';
+}
 
 type DisplayRow =
   | { kind: 'group'; group: RecordGroup; collapsed: boolean }
@@ -98,7 +126,8 @@ export function TableView({
   const [deletingField, setDeletingField] = useState<Id | null>(null);
 
   useEffect(() => {
-    tableActions.forView(view.id);
+    lastChecked.current = null;
+    scrollerRef.current?.scrollTo(0, 0);
   }, [view.id]);
 
   const fields = doc?.fields;
@@ -130,7 +159,7 @@ export function TableView({
       rows.push({ kind: 'record', record: pinned, index: index++ });
     }
     for (const group of groups) {
-      const closed = collapsed.has(group.key);
+      const closed = collapsed.has(collapsedKey(group.key));
       rows.push({ kind: 'group', group, collapsed: closed });
       if (closed) continue;
       for (const record of group.records) {
@@ -228,9 +257,9 @@ export function TableView({
 
   const setValue = useCallback(
     (record: RecordEntity, field: Field, value: unknown) => {
-      applyEdit(collection.id, record.id, field, { kind: 'value', value }, parse);
+      applyEdit(collection.id, record.id, field, { kind: 'value', value });
     },
-    [collection.id, parse],
+    [collection.id],
   );
 
   const startEditing = useCallback(
@@ -253,7 +282,7 @@ export function TableView({
   const renderEditor = useCallback(
     (record: RecordEntity, field: Field, edit: Editing) => {
       const onDone = (change: EditorChange | null, exit: EditorExit) => {
-        if (change) applyEdit(collection.id, record.id, field, change, parse);
+        if (change) applyEdit(collection.id, record.id, field, change);
         const current = tableStore.getState().editing;
         // A commit from an editor that closed because another cell was picked leaves that alone.
         if (current?.row !== record.id || current.field !== field.id) return;
@@ -310,7 +339,8 @@ export function TableView({
   // ── Mouse ──────────────────────────────────────────────────────────────────
 
   const dragging = useRef(false);
-  const lastChecked = useRef<number | null>(null);
+  /** Where a shift-click on a checkbox extends from. */
+  const lastChecked = useRef<Id | null>(null);
   useEffect(() => {
     const up = () => {
       dragging.current = false;
@@ -349,12 +379,19 @@ export function TableView({
             startEditing(row, col);
           }, 0);
       },
-      onSet: setValue,
+      onSet: (record, field, value) => {
+        setValue(record, field, value);
+        // The click left the focus on the checkbox, where the table's keys don't work.
+        tableActions.moveTo({ row: record.id, field: field.id });
+        focusGrid();
+      },
       onCheck: (row, e) => {
         const record = records[row];
         if (!record) return;
-        if (e.shiftKey && lastChecked.current !== null) {
-          const [a, b] = [lastChecked.current, row].sort((x, y) => x - y) as [number, number];
+        // Looked up now, since rows move; none if that record is no longer listed.
+        const from = lastChecked.current === null ? undefined : rowIndex.get(lastChecked.current);
+        if (e.shiftKey && from !== undefined) {
+          const [a, b] = [Math.min(from, row), Math.max(from, row)];
           const next = new Set(tableStore.getState().selected);
           for (let i = a; i <= b; i++) {
             const id = records[i]?.id;
@@ -364,7 +401,7 @@ export function TableView({
         } else {
           tableActions.toggleSelected(record.id);
         }
-        lastChecked.current = row;
+        lastChecked.current = record.id;
       },
       onExpand: (id) => {
         const col = Math.max(
@@ -374,16 +411,45 @@ export function TableView({
         const row = rowIndex.get(id);
         if (row !== undefined) moveTo(row, col);
         tableActions.togglePanel(true);
+        focusGrid();
       },
       renderEditor,
       onOpenLink: (field, id) => {
         if (field.type === 'link') setLocation(recordPath(field.config.targetCollectionId, id));
       },
     }),
-    [cellAt, moveTo, startEditing, setValue, records, columns, rowIndex, renderEditor, setLocation],
+    [
+      cellAt,
+      moveTo,
+      startEditing,
+      setValue,
+      records,
+      columns,
+      rowIndex,
+      renderEditor,
+      setLocation,
+      focusGrid,
+    ],
   );
 
   // ── Range operations ───────────────────────────────────────────────────────
+
+  // A range is kept as its two corners. If its rows move apart (an edit re-sorted them), what is
+  // between the corners is no longer what was selected, so only the cursor stays.
+  const rangeRows = useRef<{ cursor: CellRef; anchor: CellRef; rows: Id[] } | null>(null);
+  const [rangeTop, rangeBottom] = [rect?.top, rect?.bottom];
+  useLayoutEffect(() => {
+    const before = rangeRows.current;
+    rangeRows.current = null;
+    if (!cursor || !anchor) return;
+    const rows =
+      rangeTop === undefined || rangeBottom === undefined
+        ? []
+        : records.slice(rangeTop, rangeBottom + 1).map((r) => r.id);
+    if (before?.cursor === cursor && before.anchor === anchor && !sameIds(before.rows, rows))
+      tableStore.setState({ anchor: null });
+    else rangeRows.current = { cursor, anchor, rows };
+  }, [cursor, anchor, rangeTop, rangeBottom, records]);
 
   const clearRange = () => {
     if (!rect) return;
@@ -398,24 +464,34 @@ export function TableView({
   };
 
   const onCopy = (e: React.ClipboardEvent, cut = false) => {
-    if (e.target !== e.currentTarget || !rect) return;
+    if (!isGridClipboard(e) || !rect) return;
+    const single = rect.top === rect.bottom && rect.left === rect.right;
+    if (single && !cut && hasTextSelection()) return;
     e.preventDefault();
-    e.clipboardData.setData(
-      'text/plain',
-      toTsv(copyCells(rect, records, columnFields, links, formulas)),
-    );
+    const cells = copyCells(rect, records, columnFields, links, formulas);
+    const text = toTsv(cells.map((row) => row.map((cell) => cell.text)));
+    e.clipboardData.setData('text/plain', text);
+    rememberCopy(text, cells);
     if (cut) clearRange();
   };
 
   const onPaste = (e: React.ClipboardEvent) => {
-    if (e.target !== e.currentTarget) return;
+    if (!isGridClipboard(e)) return;
     // An empty table takes a paste at its first cell.
     const at = rect ?? (records.length === 0 ? { top: 0, bottom: 0, left: 0, right: 0 } : null);
     if (!at) return;
     e.preventDefault();
-    const cells = parseTsv(e.clipboardData.getData('text/plain'));
+    const text = e.clipboardData.getData('text/plain');
+    const cells = parseTsv(text);
     if (cells.length === 0) return;
-    const plan = planPaste(cells, at, records, columnFields);
+    const copied = copiedCells(text);
+    const { values, links: linked } = newRecordInput(collection.id, view, context);
+    const plan = planPaste(cells, at, records, columnFields, {
+      copied,
+      defaults: { ...values, ...linked },
+      linkable: (collectionId, id) =>
+        doc !== null && getRecord(doc, collectionId, id) !== undefined,
+    });
     if (plan.rows.length === 0) {
       if (plan.skipped)
         toast('Links and calculated fields can’t be pasted into.', { kind: 'error' });
@@ -425,25 +501,36 @@ export function TableView({
       collectionId: collection.id,
       rows: plan.rows,
       parse,
+      // Text copied from a table is canonical, whatever the file's number format.
+      raw: copied ? 'all' : undefined,
     });
     if (!result) return;
-    const count = plan.rows.reduce((n, r) => n + Object.keys(r.texts).length, 0);
     const single = cells.length === 1 && cells[0]?.length === 1;
-    if (!single || count > 1 || result.invalid || plan.skipped)
-      toastWithUndo(pasteMessage(count, plan.added, result.invalid, plan.skipped));
+    if (!single || plan.cells > 1 || result.invalid || plan.skipped)
+      toastWithUndo(pasteMessage(plan.cells, plan.added, result.invalid, plan.skipped));
     if (!single) {
-      // Select what was pasted.
-      const height = cells.length;
+      // Select what was pasted (the effect above drops the range if sorting pulled it apart).
+      const created = [...result.created];
+      const rows = plan.rows.map((r) => r.id ?? created.shift() ?? '');
       const pastedWidth = Math.max(...cells.map((r) => r.length));
-      const bottom = Math.min(at.top + height - 1, records.length - 1 + plan.added);
-      const right = Math.min(at.left + pastedWidth - 1, columns.length - 1);
-      const corner = cellAt(at.top, at.left);
-      const end = cellAt(bottom, right);
-      if (corner) tableStore.setState({ cursor: corner, anchor: end ?? null });
+      const left = columns[at.left]?.field.id;
+      const right = columns[Math.min(at.left + pastedWidth, columns.length) - 1]?.field.id;
+      const [first, last] = [rows[0], rows.at(-1)];
+      if (!first || !last || !left || !right) return;
+      const range = { cursor: { row: first, field: left }, anchor: { row: last, field: right } };
+      rangeRows.current = { ...range, rows };
+      tableStore.setState(range);
     }
   };
 
   // ── Keyboard ───────────────────────────────────────────────────────────────
+
+  // Where the cursor was, for when its record leaves the list (deleted or filtered out).
+  const lastRow = useRef<{ id: Id; index: number } | null>(null);
+  useEffect(() => {
+    const index = cursor ? rowIndex.get(cursor.row) : undefined;
+    if (cursor && index !== undefined) lastRow.current = { id: cursor.row, index };
+  }, [cursor, rowIndex]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return;
@@ -457,10 +544,13 @@ export function TableView({
         : null;
 
     if (!pos || pos.col < 0) {
-      // Nothing selected yet: the first navigation key selects the first cell.
+      // Nothing selected: the first navigation key selects the first cell, or the row that took
+      // the place of the cursor's record.
       if (records.length && /^(Arrow|Home|End|Page|Tab|Enter)/.test(e.key)) {
         e.preventDefault();
-        moveTo(0, 0);
+        const last = lastRow.current?.id === cursor?.row ? lastRow.current : null;
+        const col = columns.findIndex((c) => c.field.id === cursor?.field);
+        moveTo(Math.min(last?.index ?? 0, records.length - 1), Math.max(0, col));
       }
       return;
     }
@@ -484,7 +574,7 @@ export function TableView({
     switch (e.key) {
       case 'Enter':
       case 'F2':
-        if (mod || e.shiftKey || e.altKey) return; // record shortcuts
+        if (mod || e.shiftKey || e.altKey || e.repeat) return; // record shortcuts
         e.preventDefault();
         startEditing(pos.row, pos.col);
         return;

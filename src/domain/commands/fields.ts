@@ -2,8 +2,8 @@
 import { original, type Draft } from 'immer';
 import { planTypeChange } from '../fields/convert';
 import { checkExpression, type FormulaField } from '../formulas/compile';
-import { fieldType } from '../fields/registry';
-import { INVALID, type ConfigContext } from '../fields/model';
+import { fieldType, keepValid } from '../fields/registry';
+import type { ConfigContext } from '../fields/model';
 import { canonicalFieldId, linksOf, rekeyLinks, storedLinkKey, type LinkField } from '../links';
 import { getRecord, iterateLinks, iterateRecords, removeLink, type DocModel } from '../model';
 import type { Field, FieldType, Id } from '../schema/types';
@@ -17,8 +17,10 @@ import {
 } from './define';
 import {
   addFieldToViews,
+  checkDescription,
   checkFieldName,
   deleteFields,
+  dropFromFilters,
   fieldsOf,
   orderAfter,
   removeLinksOfFields,
@@ -63,13 +65,14 @@ export const createField = defineCommand<NewField, Id>({
     const cctx = configContext(draft, ctx);
     const config = def.normalizeConfig(input.config ?? def.defaultConfig(cctx), cctx);
     if (typeof config === 'string') throw new CommandError(config);
+    const description = checkDescription(input.description);
     const field = buildField(
       {
         id: ctx.newId('field'),
         collectionId,
         name,
         order: orderAfter(fieldsOf(draft, collectionId), input.afterFieldId),
-        ...(input.description?.trim() ? { description: input.description.trim() } : {}),
+        ...(description ? { description } : {}),
         ...(input.required ? { required: true as const } : {}),
         createdAt: ctx.now,
         updatedAt: ctx.now,
@@ -167,7 +170,7 @@ export interface FieldChanges {
   config?: unknown;
 }
 
-/** Removes values the field's new configuration can't hold (and re-normalizes the rest). */
+/** Drops the parts of values the field's new configuration can't hold (see `keepValid`). */
 function revalidateValues(draft: DraftDoc, field: Field): void {
   const def = fieldType(field);
   if (!def.stored) return;
@@ -177,11 +180,23 @@ function revalidateValues(draft: DraftDoc, field: Field): void {
     if (value === undefined || def.isValid(value, field)) continue;
     const target = getRecord(draft, field.collectionId, record.id);
     if (!target) continue;
-    const normalized = def.normalize(value, field);
-    if (normalized === INVALID || normalized === undefined)
-      Reflect.deleteProperty(target.values, field.id);
-    else target.values[field.id] = normalized;
+    const kept = keepValid(value, field);
+    if (kept === undefined) Reflect.deleteProperty(target.values, field.id);
+    else target.values[field.id] = kept;
   }
+}
+
+/** Takes the options a field no longer has out of the views' filters. */
+function dropOldOptions(draft: DraftDoc, before: Field, now: string): void {
+  if (!('config' in before) || !('options' in before.config)) return;
+  const after = draft.fields[before.id];
+  const kept = new Set(
+    after && 'config' in after && 'options' in after.config
+      ? after.config.options.map((o) => o.id)
+      : [],
+  );
+  const gone = before.config.options.map((o) => o.id).filter((id) => !kept.has(id));
+  dropFromFilters(draft, new Set(gone), now);
 }
 
 /** Keeps only each record's oldest link when a link side becomes single-valued. */
@@ -206,7 +221,7 @@ function applyBasicChanges(
     field.name = checkFieldName(draft, field.collectionId, changes.name, field.id);
   applyChanges(field, {
     ...(changes.description !== undefined || 'description' in changes
-      ? { description: changes.description?.trim() || undefined }
+      ? { description: checkDescription(changes.description) }
       : {}),
     ...(changes.required !== undefined || 'required' in changes
       ? { required: changes.required ? (true as const) : undefined }
@@ -218,6 +233,7 @@ export const updateField = defineCommand<{ id: Id; changes: FieldChanges }>({
   label: 'Edit field',
   run(draft, { id, changes }, ctx) {
     const field = required(draft.fields[id], 'Field');
+    const before = snapshot(field);
     applyBasicChanges(draft, field, changes);
     if (changes.config !== undefined) {
       if (field.type === 'link') {
@@ -235,6 +251,7 @@ export const updateField = defineCommand<{ id: Id; changes: FieldChanges }>({
         (field as { config?: unknown }).config = config;
         checkFormula(draft, field.id);
         revalidateValues(draft, field);
+        dropOldOptions(draft, before, ctx.now);
       }
       repairViews(draft, field.collectionId, ctx.now);
     }
@@ -254,7 +271,7 @@ export const changeFieldType = defineCommand<
     /** Name, description and required changes made together with the type change. */
     changes?: Omit<FieldChanges, 'config'>;
   },
-  { converted: number; lost: number }
+  { converted: number; partial: number; lost: number }
 >({
   label: 'Change field type',
   run(draft, { id, type, config, changes }, ctx) {
@@ -288,8 +305,9 @@ export const changeFieldType = defineCommand<
       if (value === undefined) Reflect.deleteProperty(record.values, id);
       else record.values[id] = value;
     }
+    dropOldOptions(draft, before, ctx.now);
     repairViews(draft, before.collectionId, ctx.now);
-    return { converted: plan.converted, lost: plan.lost };
+    return { converted: plan.converted, partial: plan.partial, lost: plan.lost };
   },
 });
 

@@ -4,10 +4,16 @@
  */
 import { DocIndex } from '../src/domain/aggregates/docIndex';
 import { generateDemoDocument } from '../src/domain/demo/generate';
-import { countLinks, countRecords, iterateRecords, type DocModel } from '../src/domain/model';
+import {
+  countLinks,
+  countRecords,
+  getRecord,
+  iterateRecords,
+  type DocModel,
+} from '../src/domain/model';
 import { parseDocument } from '../src/domain/schema/document';
 import type { Field } from '../src/domain/schema/types';
-import { formulaValue } from '../src/domain/computed';
+import { computeContext, formulaValue } from '../src/domain/computed';
 import { formulaResultType } from '../src/domain/formulas/compile';
 import { evaluateView } from '../src/domain/views/evaluate';
 import { viewRecords } from '../src/domain/views/rows';
@@ -94,7 +100,8 @@ function evaluateByFormula() {
       weekStartsOn: 1,
       linked: (field, id) => state.index?.linked(field, id) ?? [],
       format: { locale: 'en-US', defaultCurrency: 'USD', dateStyle: 'medium' },
-      formula: (record, field) => formulaValue(doc, field, record, { today: '2026-11-26' }),
+      formula: (record, field) =>
+        formulaValue(doc, field, record, computeContext(state.index, '2026-11-26')),
       formulaType: (field) => formulaResultType(doc.fields, field),
     },
   );
@@ -281,6 +288,26 @@ const cases: Case[] = [
     fn: () => {
       const id = retypeFields.pop() ?? '';
       dispatch('changeFieldType', { id, type: 'singleSelect' });
+    },
+  },
+  {
+    name: 'Import 4,000 rows with a linked record each',
+    targetMs: 600,
+    runs: 3,
+    fn: () => {
+      const names = personIds
+        .slice(0, 40)
+        .map((id) => getRecord(doc, people.collectionId, id)?.values[people.id] as string);
+      dispatch('importRecords', {
+        collectionId: visits.collectionId,
+        columns: [
+          { target: { kind: 'field', fieldId: visitDate.id } },
+          { target: { kind: 'field', fieldId: withField.id } },
+        ],
+        rows: Array.from({ length: 4000 }, (_, i) => ['2026-11-26', names[i % 40] ?? '']),
+        createMissingLinks: false,
+        parse: { locale: 'en-US', today: '2026-11-26' },
+      });
     },
   },
 ];

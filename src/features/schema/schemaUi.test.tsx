@@ -2,7 +2,7 @@ import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { App } from '@/app/App';
-import { iterateRecords } from '@/domain/model';
+import { countLinks, iterateRecords } from '@/domain/model';
 import { createEmptyDocument } from '@/domain/schema/defaults';
 import type { FieldOf, Id } from '@/domain/schema/types';
 import { docStore } from '@/store/docStore';
@@ -44,7 +44,7 @@ describe('field editor', () => {
     );
     const newOption = within(dialog).getByLabelText('New option name');
     await userEvent.type(newOption, 'To read{Enter}');
-    await userEvent.type(newOption, 'Read{Enter}');
+    await userEvent.type(newOption, 'Read'); // typed but not added: saved all the same
     await userEvent.click(within(dialog).getByRole('button', { name: 'Add field' }));
 
     const field = fieldNamed('Status') as FieldOf<'singleSelect'> | undefined;
@@ -67,10 +67,35 @@ describe('field editor', () => {
     expect(within(dialog).getByText(/1 value can’t be converted/)).toBeInTheDocument();
     expect(within(dialog).getByText(/“long”/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(doc().fields[pages]?.type).toBe('text'); // asks first: a value would be lost
+    await userEvent.click(await screen.findByRole('button', { name: 'Change field' }));
 
     expect(doc().fields[pages]?.type).toBe('number');
     const values = [...iterateRecords(doc(), collectionId)].map((r) => r.values[pages]);
     expect(values.sort()).toEqual([120, 300, undefined]);
+  });
+
+  it('asks before settings remove links', async () => {
+    const other = dispatch('createCollection', { name: 'People' });
+    const people = [1, 2].map(() => dispatch('createRecord', { collectionId: other }));
+    const { fieldId } = dispatch('createLinkField', {
+      collectionId,
+      name: 'Authors',
+      targetCollectionId: other,
+    });
+    dispatch('createRecord', { collectionId, links: { [fieldId]: people } });
+    render(<App />);
+    act(() => {
+      ui.openFieldEditor({ collectionId, fieldId });
+    });
+    const dialog = await screen.findByRole('dialog', { name: 'Edit field' });
+    await userEvent.click(within(dialog).getByLabelText(/more than one record/));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Change “Authors”?' });
+    expect(within(confirm).getByText(/1 link will be removed/)).toBeInTheDocument();
+    expect(countLinks(doc())).toBe(2);
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Change field' }));
+    expect(countLinks(doc())).toBe(1);
   });
 
   it('closes after saving a rename (a command that returns nothing)', async () => {

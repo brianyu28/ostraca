@@ -25,10 +25,12 @@ const UNIT_SECONDS: Record<string, number> = {
 
 /**
  * Parses "1:30" (h:mm), "1:30:15" (h:mm:ss), "2h 15m", "1.5h", "90 min", "45s". A bare number
- * means minutes. Returns whole seconds, or null when the text isn't a duration.
+ * means minutes. `decimal` is the decimal separator to read ("1,5h" with ","). Returns whole
+ * seconds, or null when the text isn't a duration.
  */
-export function parseDuration(input: string): number | null {
-  const text = input.trim().toLowerCase();
+export function parseDuration(input: string, decimal = '.'): number | null {
+  let text = input.trim().toLowerCase();
+  if (decimal === ',') text = text.replace(/(\d),(?=\d)/g, '$1.');
   if (!text) return null;
   const clock = /^(\d+):([0-5]\d)(?::([0-5]\d))?$/.exec(text);
   if (clock) {

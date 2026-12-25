@@ -1,10 +1,13 @@
 /** Checkbox, location, link and computed field types. */
+import { quoteItem, splitPieces } from '@/lib/list';
+import { LIMITS } from '../../schema/limits';
 import type { LocationPart, LocationValue } from '../../schema/types';
 import {
   BASIC_SUMMARIES,
   collator,
   INVALID,
   isRecordLike,
+  RAW_PARSE,
   type FieldTypeDef,
   type Invalid,
 } from '../model';
@@ -35,6 +38,7 @@ export const checkboxType: FieldTypeDef<'checkbox'> = {
     if (!t || FALSE_WORDS.has(t)) return undefined;
     return TRUE_WORDS.has(t) ? true : INVALID;
   },
+  parseRaw: (text, field) => checkboxType.parse(text, field, RAW_PARSE),
   operators: { isChecked: 'none', isNotChecked: 'none' },
   summaries: ['count', 'checked', 'percentChecked'],
 };
@@ -65,7 +69,11 @@ function normalizeLocation(value: unknown): LocationValue | undefined | typeof I
     if (v === undefined || v === null) continue;
     if (typeof v !== 'string') return INVALID;
     const text = v.trim().replace(/\s+/g, ' ');
-    if (text.length > (part === 'name' || part === 'address' ? 500 : 200)) return INVALID;
+    if (
+      text.length >
+      (part === 'name' || part === 'address' ? LIMITS.locationLine : LIMITS.locationPart)
+    )
+      return INVALID;
     if (text) out[part] = text;
   }
   const { lat, lng } = value;
@@ -84,6 +92,26 @@ export function locationText(value: LocationValue): string {
     .filter(Boolean)
     .join(', ');
 }
+
+/**
+ * A location as text that reads back exactly: the field's parts in order with empty ones in place
+ * ("Oslo, , Norway"), then what the field doesn't show: other parts and the coordinates
+ * ("… | address: Karl Johans gate 1 | 59.91, 10.75").
+ */
+function rawLocation(value: LocationValue, parts: readonly LocationPart[]): string {
+  const shown = parts.map((p) => quoteItem(value[p] ?? '', /[,|]/));
+  while (shown.at(-1) === '') shown.pop();
+  const out = [shown.join(', ')];
+  for (const p of LOCATION_PARTS)
+    if (value[p] && !parts.includes(p)) out.push(`${p}: ${quoteItem(value[p], /[|"]/)}`);
+  if (value.lat !== undefined) out.push(`${String(value.lat)}, ${String(value.lng)}`);
+  return out.join(' | ');
+}
+
+/** The last extra of a raw location: coordinates, or a part the field doesn't show. */
+const EXTRA = new RegExp(
+  `\\s*\\|\\s*(?:(-?\\d[\\d.e-]*), (-?\\d[\\d.e-]*)|(${LOCATION_PARTS.join('|')}): ("(?:[^"]|"")*"|[^|"]+))$`,
+);
 
 export const locationType: FieldTypeDef<'location'> = {
   type: 'location',
@@ -105,25 +133,34 @@ export const locationType: FieldTypeDef<'location'> = {
   normalize: normalizeLocation,
   compare: (a, b) =>
     collator.compare(locationText(a as LocationValue), locationText(b as LocationValue)),
-  format: (value) => locationText(value as LocationValue),
+  format: (value, field, _ctx, style) =>
+    style === 'raw'
+      ? rawLocation(value as LocationValue, field.config.parts)
+      : locationText(value as LocationValue),
   /**
    * Reads "City, Region, Country" style text: comma-separated pieces fill the field's parts
-   * in order; extra pieces join the last part.
+   * in order (an empty piece leaves its part empty); extra pieces join the last part. Also reads
+   * raw text (see `rawLocation`).
    */
   parse(text, field) {
-    const pieces = text
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (pieces.length === 0) return undefined;
-    const parts = field.config.parts;
-    const out: Record<string, string> = {};
+    const out: Record<string, unknown> = {};
+    let rest = text.trim();
+    for (let extra = EXTRA.exec(rest); extra; extra = EXTRA.exec(rest)) {
+      const [whole, lat, lng, part, value = ''] = extra;
+      if (part) out[part] = splitPieces(value, '|')[0];
+      else Object.assign(out, { lat: Number(lat), lng: Number(lng) });
+      rest = rest.slice(0, -whole.length);
+    }
+    const pieces = splitPieces(rest, ',');
+    const { parts } = field.config;
     parts.forEach((part, i) => {
-      const piece = i === parts.length - 1 ? pieces.slice(i).join(', ') : pieces[i];
+      const last = i === parts.length - 1;
+      const piece = last ? pieces.slice(i).filter(Boolean).join(', ') : pieces[i];
       if (piece) out[part] = piece;
     });
     return normalizeLocation(out);
   },
+  parseRaw: (text, field) => locationType.parse(text, field, RAW_PARSE),
   operators: TEXT_OPERATORS,
   summaries: BASIC_SUMMARIES,
 };
@@ -136,6 +173,7 @@ const notStored = {
   compare: () => 0,
   format: () => '',
   parse: (): Invalid => INVALID,
+  parseRaw: (): Invalid => INVALID,
 };
 
 /** Link values live in the document's `links` table; see `domain/links.ts`. */
@@ -174,7 +212,9 @@ export const formulaType: FieldTypeDef<'formula'> = {
         ? undefined
         : normalizeNumberFormat(config.number, ctx.settings.defaultCurrency);
     if (typeof number === 'string') return number;
-    return { expression: config.expression.slice(0, 5000), ...(number ? { number } : {}) };
+    if (config.expression.length > LIMITS.expression)
+      return `Formulas can be up to ${LIMITS.expression.toLocaleString('en-US')} characters.`;
+    return { expression: config.expression, ...(number ? { number } : {}) };
   },
   // A formula's operators and summaries follow its result type: see fields/dynamic.ts.
   operators: TEXT_OPERATORS,

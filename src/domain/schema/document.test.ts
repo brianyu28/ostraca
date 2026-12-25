@@ -101,6 +101,37 @@ describe('parseDocument', () => {
     expect(result).toMatchObject({ ok: false, error: { kind: 'invalid-schema' } });
   });
 
+  it('repairs a file with values over the limits, reporting each change', () => {
+    const file = JSON.parse(fixture(CURRENT_SCHEMA_VERSION)) as Record<
+      'collections' | 'fields' | 'views' | 'records',
+      Record<string, unknown>[]
+    >;
+    const byType = (type: string) => file.fields.find((f) => f.type === type)!;
+    const long = 'x'.repeat(100_001);
+    Object.assign(file.collections[0]!, { name: long, description: long });
+    byType('rating').config = { style: 'plain' };
+    const [number, text] = [byType('number'), byType('text')];
+    const owner = file.records.find((r) => r.collectionId === text.collectionId)!;
+    owner.values = { [text.id as string]: long };
+    const other = file.records.find((r) => r.collectionId === number.collectionId && r !== owner)!;
+    other.values = { [number.id as string]: null };
+    const relative = { kind: 'rolling', direction: 'past', amount: 1.5, unit: 'day' };
+    Object.assign(file.views[0]!, {
+      group: { fieldId: byType('text').id, dir: 'asc', collapsed: ['a', long] },
+      filter: { op: 'and', items: [{ fieldId: text.id, operator: 'is', value: relative }] },
+    });
+    const result = parseDocument(JSON.stringify(file));
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    expect(result.repairs).toHaveLength(7);
+    expect(result.model.collections[file.collections[0]!.id as string]!.name).toHaveLength(200);
+    const view = result.model.views[file.views[0]!.id as string]!;
+    expect(view.group?.collapsed).toEqual(['a']);
+    expect(view.filter?.items).toMatchObject([{ value: { amount: 2 } }]);
+    // The repaired file is valid as it is.
+    const again = parseDocument(serializeModel(result.model));
+    expect(again.ok && again.repairs).toEqual([]);
+  });
+
   it('reports dangling references as integrity issues without refusing the file', () => {
     const file = JSON.parse(fixture(CURRENT_SCHEMA_VERSION)) as {
       records: { values: Record<string, unknown> }[];

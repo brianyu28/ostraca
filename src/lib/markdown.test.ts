@@ -36,6 +36,9 @@ describe('parseInline', () => {
       type: 'em',
       children: [{ type: 'text', text: 'em' }],
     });
+    const wiki = 'https://example.com/A_(b)';
+    for (const text of [`(see ${wiki}).`, `[b](${wiki})`])
+      expect(parseInline(text).find((n) => n.type === 'link')).toMatchObject({ href: wiki });
     expect(parseInline('\\*not em\\*')).toEqual([{ type: 'text', text: '*not em*' }]);
   });
 });

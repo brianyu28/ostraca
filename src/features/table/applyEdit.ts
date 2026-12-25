@@ -1,10 +1,8 @@
-import type { ParseContext } from '@/domain/fields/model';
 import type { Field, Id } from '@/domain/schema/types';
 import { pluralize } from '@/lib/format';
-import { tryDispatch, tryRun } from '@/store/actions';
+import { tryRun } from '@/store/actions';
 import { docStore } from '@/store/docStore';
 import { getRecord } from '@/domain/model';
-import { toast } from '@/store/toastStore';
 import type { EditorChange } from './editors/types';
 
 /** Saves an editor's change to one record's field (skipping changes that change nothing). */
@@ -13,7 +11,6 @@ export function applyEdit(
   recordId: Id,
   field: Field,
   change: EditorChange,
-  parse: ParseContext,
 ): void {
   if (change.kind === 'links') {
     tryRun('setRecordValues', { collectionId, id: recordId, values: { [field.id]: change.ids } });
@@ -28,13 +25,14 @@ export function applyEdit(
     });
     return;
   }
-  if (change.kind === 'text') {
-    const result = tryDispatch('setFromText', {
+  if (change.kind === 'createOption') {
+    tryRun('pickNewOption', {
       collectionId,
-      rows: [{ id: recordId, texts: { [field.id]: change.text } }],
-      parse,
+      ids: [recordId],
+      fieldId: field.id,
+      name: change.name,
+      optionIds: change.ids,
     });
-    if (result?.invalid) toast(`That isn’t a valid value for “${field.name}”.`, { kind: 'error' });
     return;
   }
   const doc = docStore.getState().doc;

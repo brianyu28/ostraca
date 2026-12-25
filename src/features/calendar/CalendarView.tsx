@@ -9,7 +9,7 @@ import {
 import { ActionIcon, Button } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { Collection, Color, Field, Id, RecordEntity, View } from '@/domain/schema/types';
 import { calendarMonth, dayValue, shiftedValues } from '@/domain/views/calendar';
 import type { ViewContext } from '@/domain/views/filter';
@@ -54,6 +54,7 @@ export function CalendarView({ collection, view, records, context, onOpen }: Cal
   const format = useFormatContext();
   const { links, formulas } = useReaders();
   const phone = useMediaQuery(PHONE);
+  const touch = useMediaQuery('(hover: none)');
   const selected = useTable((s) => s.cursor?.row);
   const today = todayDate();
   const [focused, setFocused] = useState(today);
@@ -63,10 +64,6 @@ export function CalendarView({ collection, view, records, context, onOpen }: Cal
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
   );
-
-  useEffect(() => {
-    tableActions.forView(view.id);
-  }, [view.id]);
 
   const options = view.calendar;
   const field = options && fields ? fields[options.dateFieldId] : undefined;
@@ -120,6 +117,9 @@ export function CalendarView({ collection, view, records, context, onOpen }: Cal
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    // Links in cards take Enter, and holding a key down doesn't add or open records.
+    if (e.key === 'Enter' && e.target instanceof Element && e.target.closest('a')) return;
+    if (e.repeat && /^(Enter|n)$/i.test(e.key)) return;
     const step: Record<string, number> = {
       ArrowLeft: -1,
       ArrowRight: 1,
@@ -164,7 +164,9 @@ export function CalendarView({ collection, view, records, context, onOpen }: Cal
       color={colorOf(record)}
       selected={record.id === selected}
       onClick={() => {
-        select(record.id);
+        // Touch has no double-click or keys to open a card with.
+        if (touch) onOpen(record.id);
+        else select(record.id);
       }}
       onDoubleClick={() => {
         onOpen(record.id);

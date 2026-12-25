@@ -7,36 +7,40 @@
  *   - changed on both → merged property by property (a record's values field by field, a
  *     select's options by id): edits to different fields both survive. Only a property changed
  *     differently on both sides is a conflict; the more recent edit (updatedAt) wins it and
- *     it's reported for review. An edit always beats a deletion (nothing is silently lost).
+ *     it's reported for review.
+ *   - edited on one side, deleted on the other → the edit wins (see `revive.ts`)
  * Without a base (first sync between devices), records present on one side are kept,
  * unless the other side's tombstone shows a deletion newer than the record's last edit.
+ *
+ * The schema merges first, then records and links are read through the merged fields: values
+ * convert when the other device changed a field's type, and links move to the side their pair
+ * now stores them on.
  */
-import { rekeyLinks } from '../links';
+import { deepEqual } from '@/lib/equal';
 import {
   iterateLinks,
   iterateRecords,
   putLink,
   putRecord,
-  removeLink,
   type DocModel,
   type EntityMap,
 } from '../model';
-import { INVALID } from '../fields/model';
-import { fieldType } from '../fields/registry';
-import type { Collection, Field, Id, RecordEntity } from '../schema/types';
-import { repairView } from '../views/repair';
+import type { Field, FileSettings, Id } from '../schema/types';
+import { SETTINGS } from '../settings/registry';
+import { ConflictLog, keeping, type MergeConflict } from './conflicts';
+import {
+  contentOf,
+  mergeLinks,
+  reconcileRecords,
+  recordConflict,
+  reviveContent,
+  type ContentContext,
+} from './content';
+import { merge3, type MergeOptions } from './merge3';
+import { reviveSchema } from './revive';
+import { atomicInView, mergeField, reconcileFields, reconcileViews, type Sides } from './schema';
 
-export interface MergeConflict {
-  collection: string;
-  id: Id;
-  /** Human-readable description of the record (e.g. collection and title). */
-  label: string;
-  resolution: 'kept-local' | 'kept-remote' | 'kept-edit-over-delete';
-  /** For records: the collection, so the review can open the record. */
-  collectionId?: Id;
-  /** The properties edited differently on both sides (field names for records). */
-  details?: string[];
-}
+export type { MergeConflict } from './conflicts';
 
 export interface MergeResult {
   merged: DocModel;
@@ -45,365 +49,217 @@ export interface MergeResult {
   fromRemote: number;
 }
 
-/** Structural equality ignoring key order (records are plain JSON). */
-export function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  if (Array.isArray(a) && Array.isArray(b))
-    return a.length === b.length && a.every((x, i) => deepEqual(x, b[i]));
-  const ka = Object.keys(a).filter((k) => (a as Record<string, unknown>)[k] !== undefined);
-  const kb = Object.keys(b).filter((k) => (b as Record<string, unknown>)[k] !== undefined);
-  if (ka.length !== kb.length) return false;
-  return ka.every((k) =>
-    deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]),
-  );
+type Stamped = { id: Id; updatedAt: string };
+
+interface MapOptions<T> {
+  /** Describes an entity in a reported conflict. */
+  conflict: (item: T) => Omit<MergeConflict, 'resolution'>;
+  /** Merges an entity edited on both sides (default: `merge3`). */
+  combine?: (base: T | undefined, local: T, remote: T, options: MergeOptions) => T;
+  atomic?: MergeOptions['atomic'];
+  /** Describes the properties in conflict. */
+  details?: (paths: readonly string[][]) => string[];
+  /** Keep an edited entity the other side deleted (otherwise `revive.ts` has put it back). */
+  keepEdited?: boolean;
 }
 
-type Labeler<T> = (item: T) => string;
+class Merger {
+  readonly log = new ConflictLog();
+  fromRemote = 0;
+  private readonly hasBase: boolean;
+  /** When each side deleted what it deleted (for merging without a base). */
+  private readonly deleted: Record<'local' | 'remote', ReadonlyMap<string, string>>;
 
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
+  constructor({ base, local, remote }: Sides) {
+    const deletions = (doc: DocModel) => new Map(doc.tombstones.map((t) => [t.id, t.deletedAt]));
+    this.hasBase = base !== null;
+    this.deleted = { local: deletions(local), remote: deletions(remote) };
+  }
 
-const isIdList = (v: unknown): v is { id: string }[] =>
-  Array.isArray(v) && v.every((x) => isObject(x) && typeof x.id === 'string');
-
-/**
- * Three-way merge of JSON values. A side that didn't change from the base gives way to the
- * other; objects merge key by key and lists of `{ id }` items (select options) item by item.
- * Anything changed differently on both sides takes the preferred side and its path is
- * recorded in `conflicts`.
- */
-export function merge3(
-  base: unknown,
-  local: unknown,
-  remote: unknown,
-  prefer: 'local' | 'remote',
-  path: string[] = [],
-  conflicts: string[][] = [],
-): unknown {
-  if (deepEqual(local, remote)) return local;
-  if (deepEqual(base, local)) return remote;
-  if (deepEqual(base, remote)) return local;
-  if (isObject(local) && isObject(remote)) {
-    const b = isObject(base) ? base : {};
-    const out: Record<string, unknown> = {};
-    for (const key of new Set([...Object.keys(local), ...Object.keys(remote)])) {
-      if (key === '__proto__') continue; // never a schema key; assigning it would swap `out`'s prototype
-      const value = merge3(b[key], local[key], remote[key], prefer, [...path, key], conflicts);
-      if (value !== undefined) out[key] = value;
+  map<T extends Stamped>(
+    base: EntityMap<T> | undefined,
+    local: EntityMap<T>,
+    remote: EntityMap<T>,
+    options: MapOptions<T>,
+  ): EntityMap<T> {
+    const out: EntityMap<T> = {};
+    for (const id of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+      const l = local[id];
+      const pick = this.pick(base?.[id], l, remote[id], options);
+      if (pick) {
+        out[id] = pick;
+        if (pick !== l && !deepEqual(pick, l)) this.fromRemote++;
+      } else if (l) this.fromRemote++; // a remote deletion applied here
     }
     return out;
   }
-  if (isIdList(local) && isIdList(remote)) {
-    const byId = (list: unknown) =>
-      new Map(isIdList(list) ? list.map((x) => [x.id, x] as const) : []);
-    const b = byId(base);
-    const l = byId(local);
-    const r = byId(remote);
-    // Local order, then items only the other side added.
-    const ids = [...l.keys(), ...[...r.keys()].filter((id) => !l.has(id))];
-    const out: unknown[] = [];
-    for (const id of ids) {
-      const value = merge3(b.get(id), l.get(id), r.get(id), prefer, [...path, id], conflicts);
-      if (value !== undefined) out.push(value);
-    }
-    // Removed on one side and untouched on the other: removed.
-    return out.filter((item) => {
-      const id = (item as { id: string }).id;
-      return !(
-        b.has(id) &&
-        (!l.has(id) || !r.has(id)) &&
-        (deepEqual(b.get(id), l.get(id)) || deepEqual(b.get(id), r.get(id)))
-      );
-    });
-  }
-  conflicts.push(path);
-  return prefer === 'local' ? local : remote;
-}
-type Stamped = { id: Id; updatedAt?: string };
 
-/** Describes conflicting property paths for the review (e.g. record values by field name). */
-type Describer<T> = (item: T, paths: string[][]) => string[];
-
-interface Context {
-  conflicts: MergeConflict[];
-  fromRemote: number;
-  /** Deletion times from each side's tombstones (for base-less merges). */
-  deletedLocal: Map<Id, string>;
-  deletedRemote: Map<Id, string>;
-  hasBase: boolean;
-}
-
-function mergeMap<T extends Stamped>(
-  collection: string,
-  base: EntityMap<T> | undefined,
-  local: EntityMap<T>,
-  remote: EntityMap<T>,
-  label: Labeler<T>,
-  ctx: Context,
-  describe?: Describer<T>,
-): EntityMap<T> {
-  const out: EntityMap<T> = {};
-  const ids = new Set([...Object.keys(local), ...Object.keys(remote), ...Object.keys(base ?? {})]);
-  for (const id of ids) {
-    const b = base?.[id];
-    const l = local[id];
-    const r = remote[id];
-    let pick: T | undefined;
-    if (!ctx.hasBase) {
-      pick = l ?? r;
-      if (l && r && !deepEqual(l, r)) {
-        const remoteNewer = (r.updatedAt ?? '') > (l.updatedAt ?? '');
-        pick = remoteNewer ? r : l;
-        ctx.conflicts.push({
-          collection,
-          id,
-          label: label(l),
-          resolution: remoteNewer ? 'kept-remote' : 'kept-local',
-        });
+  private pick<T extends Stamped>(
+    b: T | undefined,
+    l: T | undefined,
+    r: T | undefined,
+    { conflict, combine, atomic, details, keepEdited }: MapOptions<T>,
+  ): T | undefined {
+    const kept = l ?? r;
+    if (!kept) return undefined;
+    if (!(l && r)) {
+      if (!this.hasBase) {
+        // Deleted on the other side after this side's last edit → deleted.
+        const deleted = this.deleted[l ? 'remote' : 'local'].get(kept.id);
+        return deleted && deleted > kept.updatedAt ? undefined : kept;
       }
-      // Deleted on the other side after this side's last edit → deleted.
-      const deleted = l ? ctx.deletedRemote.get(id) : ctx.deletedLocal.get(id);
-      const present = l ?? r;
-      if (present && !(l && r) && deleted && deleted > (present.updatedAt ?? '')) pick = undefined;
-    } else {
-      const localChanged = !deepEqual(b, l);
-      const remoteChanged = !deepEqual(b, r);
-      if (!localChanged) pick = r;
-      else if (!remoteChanged || deepEqual(l, r)) pick = l;
-      else if (!l || !r) {
-        // Deleted on one side, edited on the other: keep the edit.
-        pick = l ?? r;
-        const kept = pick;
-        if (kept)
-          ctx.conflicts.push({
-            collection,
-            id,
-            label: label(kept),
-            resolution: 'kept-edit-over-delete',
-          });
-      } else {
-        // Both edited: merge property by property; only real overlaps are conflicts.
-        const remoteNewer = (r.updatedAt ?? '') > (l.updatedAt ?? '');
-        const paths: string[][] = [];
-        const merged = merge3(b, l, r, remoteNewer ? 'remote' : 'local', [], paths) as T;
-        const updatedAt = [l.updatedAt, r.updatedAt].filter(Boolean).sort().at(-1);
-        pick = updatedAt ? { ...merged, updatedAt } : merged;
-        const real = paths.filter((p) => p[0] !== 'updatedAt');
-        if (real.length)
-          ctx.conflicts.push({
-            collection,
-            id,
-            label: label(l),
-            resolution: remoteNewer ? 'kept-remote' : 'kept-local',
-            ...('collectionId' in l && collection === 'records'
-              ? { collectionId: (l as unknown as { collectionId: Id }).collectionId }
-              : {}),
-            ...(describe ? { details: describe(l, real) } : {}),
-          });
-      }
+      if (!b) return kept;
+      if (!keepEdited || deepEqual(b, kept)) return undefined;
+      this.log.add({ ...conflict(kept), resolution: 'kept-edit-over-delete' });
+      return kept;
     }
-    if (pick) {
-      out[id] = pick;
-      if (pick !== l && !deepEqual(pick, l)) ctx.fromRemote++;
-    } else if (l) {
-      ctx.fromRemote++; // a remote deletion applied here
+    if (deepEqual(l, r)) return l;
+    const newer = r.updatedAt > l.updatedAt ? 'remote' : 'local';
+    if (!this.hasBase) {
+      this.log.add({ ...conflict(l), resolution: keeping(newer) });
+      return newer === 'remote' ? r : l;
     }
+    if (deepEqual(b, l)) return r;
+    if (deepEqual(b, r)) return l;
+    const paths: string[][] = [];
+    const how: MergeOptions = { prefer: newer, conflicts: paths, ...(atomic ? { atomic } : {}) };
+    const merged = combine ? combine(b, l, r, how) : (merge3(b, l, r, how) as T);
+    const real = paths.filter((p) => p[0] !== 'updatedAt');
+    if (real.length)
+      this.log.add({
+        ...conflict(l),
+        resolution: keeping(newer),
+        ...(details ? { details: [...new Set(details(real))] } : {}),
+      });
+    return { ...merged, updatedAt: newer === 'remote' ? r.updatedAt : l.updatedAt };
   }
-  return out;
 }
 
-function flattenRecords(doc: Pick<DocModel, 'records'>): EntityMap<RecordEntity> {
-  const map: EntityMap<RecordEntity> = {};
-  for (const r of iterateRecords(doc)) map[r.id] = r;
-  return map;
+/** When a version was last edited or saved. */
+function lastChange(doc: DocModel): string {
+  let last = doc.meta.savedAt ?? doc.meta.createdAt;
+  const see = (at: string) => {
+    if (at > last) last = at;
+  };
+  for (const map of [doc.collections, doc.fields, doc.views])
+    for (const e of Object.values<Stamped>(map)) see(e.updatedAt);
+  for (const r of iterateRecords(doc)) see(r.updatedAt);
+  for (const [, link] of iterateLinks(doc)) see(link[3]);
+  for (const t of doc.tombstones) see(t.deletedAt);
+  return last;
 }
 
 /**
- * Links have no `updatedAt` and never change, only appear and disappear, so they merge as a
- * set: with a base, each side's additions and removals apply; without one, a link present on
- * either side is kept unless the other side deleted it after it was created.
+ * Settings merge one by one. They have no timestamps, so one changed on both sides takes the
+ * version that was edited last.
  */
-function mergeLinks(
-  baseBuckets: DocModel['links'] | undefined,
-  localBuckets: DocModel['links'],
-  remoteBuckets: DocModel['links'],
-  ctx: Context,
-): DocModel['links'] {
-  const flat = (links: DocModel['links']) => Object.fromEntries(iterateLinks({ links }));
-  const base = baseBuckets && flat(baseBuckets);
-  const local = flat(localBuckets);
-  const remote = flat(remoteBuckets);
-  const out: DocModel['links'] = {};
-  const keys = new Set([...Object.keys(local), ...Object.keys(remote), ...Object.keys(base ?? {})]);
-  for (const key of keys) {
-    const l = local[key];
-    const r = remote[key];
-    let keep: boolean;
-    if (base) {
-      const b = base[key] !== undefined;
-      const localChanged = b !== (l !== undefined);
-      keep = localChanged ? l !== undefined : r !== undefined;
-    } else {
-      const present = l ?? r;
-      const deleted = l ? ctx.deletedRemote.get(key) : ctx.deletedLocal.get(key);
-      keep = present !== undefined && !(!(l && r) && deleted && deleted > present[3]);
-    }
-    const pick = keep ? (l ?? r) : undefined;
-    if (pick) putLink({ links: out }, pick);
-    if ((pick !== undefined) !== (l !== undefined)) ctx.fromRemote++;
-  }
-  return out;
+function mergeSettings({ base, local, remote }: Sides, log: ConflictLog): FileSettings {
+  const paths: string[][] = [];
+  const merge = (prefer: 'local' | 'remote') =>
+    merge3(base?.settings, local.settings, remote.settings, {
+      prefer,
+      conflicts: paths,
+    }) as FileSettings;
+  const settings = merge('local');
+  if (paths.length === 0) return settings;
+  const newer = lastChange(remote) > lastChange(local) ? 'remote' : 'local';
+  for (const [key = ''] of paths)
+    log.add({
+      collection: 'settings',
+      id: key,
+      label: `Settings › ${SETTINGS.find((s) => s.key === key)?.label ?? key}`,
+      resolution: keeping(newer),
+    });
+  return newer === 'local' ? settings : merge('remote');
 }
 
-/** Settings are merged per field (local wins when both changed differently). */
-function mergeSettings(
-  base: DocModel['settings'] | undefined,
-  local: DocModel['settings'],
-  remote: DocModel['settings'],
-) {
-  const out = { ...local } as Record<string, unknown>;
-  for (const key of Object.keys(remote) as (keyof DocModel['settings'])[]) {
-    const changedLocally = base ? !deepEqual(base[key], local[key]) : false;
-    if (!changedLocally && base && !deepEqual(base[key], remote[key])) out[key] = remote[key];
-  }
-  return out as DocModel['settings'];
+/** Both sides' tombstones, without those of things the merge kept. */
+function mergeTombstones(merged: DocModel, { local, remote }: Sides): DocModel['tombstones'] {
+  const latest = new Map<string, DocModel['tombstones'][number]>();
+  for (const t of [...remote.tombstones, ...local.tombstones])
+    if (t.deletedAt > (latest.get(t.id)?.deletedAt ?? '')) latest.set(t.id, t);
+  for (const map of [merged.collections, merged.fields, merged.views])
+    for (const id of Object.keys(map)) latest.delete(id);
+  for (const r of iterateRecords(merged)) latest.delete(r.id);
+  for (const [key] of iterateLinks(merged)) latest.delete(key);
+  return [...latest.values()];
 }
 
+/** `now` is what relative dates in converted text are read against. */
 export function mergeDocuments(
   base: DocModel | null,
   local: DocModel,
   remote: DocModel,
+  now = new Date().toISOString(),
 ): MergeResult {
-  const tombstoneMap = (doc: DocModel) => new Map(doc.tombstones.map((t) => [t.id, t.deletedAt]));
-  const ctx: Context = {
-    conflicts: [],
-    fromRemote: 0,
-    deletedLocal: tombstoneMap(local),
-    deletedRemote: tombstoneMap(remote),
-    hasBase: base !== null,
-  };
-  const b = base ?? undefined;
-  const named = (x: { name: string }) => x.name;
+  const sides: Sides = { base, local, remote };
+  const merger = new Merger(sides);
+  const { log } = merger;
 
-  const collections = mergeMap(
-    'collections',
-    b?.collections,
-    local.collections,
-    remote.collections,
-    named,
-    ctx,
-  );
-  const fieldLabel = (f: Field) =>
-    `${collections[f.collectionId]?.name ?? 'collection'} › ${f.name}`;
-  const fieldNames = new Map(
-    [...Object.values(remote.fields), ...Object.values(local.fields)].map((f) => [f.id, f.name]),
-  );
-  const records = mergeMap(
-    'records',
-    b && flattenRecords(b),
-    flattenRecords(local),
-    flattenRecords(remote),
-    (r) => recordLabel(r, collections),
-    ctx,
-    (_r, paths) => [
-      ...new Set(
-        paths.map((p) =>
-          p[0] === 'values' && p[1] ? (fieldNames.get(p[1]) ?? 'a field') : (p[0] ?? ''),
-        ),
+  const inLocal = base && reviveSchema(base, remote, local, log);
+  const inRemote = base && reviveSchema(base, local, remote, log);
+  const l = inLocal?.doc ?? local;
+  const r = inRemote?.doc ?? remote;
+  const collections = merger.map(base?.collections, l.collections, r.collections, {
+    conflict: (c) => ({ collection: 'collections', id: c.id, label: c.name }),
+  });
+  const nameOf = (id: Id) => collections[id]?.name ?? 'collection';
+  const fields = merger.map<Field>(base?.fields, l.fields, r.fields, {
+    conflict: (f) => ({
+      collection: 'fields',
+      id: f.id,
+      label: `${nameOf(f.collectionId)} › ${f.name}`,
+    }),
+    combine: mergeField,
+  });
+  const folded = reconcileFields(fields, collections, sides, log);
+  const views = merger.map(base?.views, l.views, r.views, {
+    conflict: (v) => ({
+      collection: 'views',
+      id: v.id,
+      label: `${nameOf(v.collectionId)} › ${v.name}`,
+    }),
+    atomic: atomicInView,
+    keepEdited: true,
+  });
+
+  const settings = mergeSettings(sides, log);
+  const ctx: ContentContext = { sides, merged: { collections, fields, settings }, folded, now };
+  const before = base ? contentOf(base, ctx) : undefined;
+  const mine = contentOf(local, ctx);
+  const theirs = contentOf(remote, ctx);
+  if (before && inLocal && inRemote) {
+    // Both compare against the versions as they were, so neither sees the other's revivals.
+    const original = { ...theirs, records: { ...theirs.records } };
+    reviveContent(before, mine, theirs, inRemote.revived, ctx, log);
+    reviveContent(before, original, mine, inLocal.revived, ctx, log);
+  }
+  const records = merger.map(before?.records, mine.records, theirs.records, {
+    conflict: (record) => recordConflict(ctx, record),
+    atomic: (path) => path[0] === 'values' && path.length === 2,
+    details: (paths) =>
+      paths.map(([key, id = '']) =>
+        key === 'values' ? (fields[id]?.name ?? 'a field') : (key ?? ''),
       ),
-    ],
-  );
-  const recordStore: DocModel['records'] = {};
-  for (const r of Object.values(records)) putRecord({ records: recordStore }, r);
+  });
+  reconcileRecords(records, before, mine, theirs, ctx, log);
+  reconcileViews({ collections, fields, views }, records, sides, folded, log);
+  const links = mergeLinks(before, mine, theirs, ctx, log, records);
+  for (const key of links.keys()) if (!mine.links[key]) merger.fromRemote++;
+  for (const key of Object.keys(mine.links)) if (!links.has(key)) merger.fromRemote++;
 
   const merged: DocModel = {
     meta: { ...local.meta, revision: Math.max(local.meta.revision, remote.meta.revision) },
-    settings: mergeSettings(b?.settings, local.settings, remote.settings),
+    settings,
     collections,
-    fields: mergeMap('fields', b?.fields, local.fields, remote.fields, fieldLabel, ctx),
-    views: mergeMap('views', b?.views, local.views, remote.views, named, ctx),
-    records: recordStore,
-    links: mergeLinks(b?.links, local.links, remote.links, ctx),
-    tombstones: [
-      ...new Map([...remote.tombstones, ...local.tombstones].map((t) => [t.id, t])).values(),
-    ],
+    fields,
+    views,
+    records: {},
+    links: {},
+    tombstones: [],
   };
-  repairReferences(merged);
-  return { merged, conflicts: ctx.conflicts, fromRemote: ctx.fromRemote };
-}
-
-/** "Restaurants › Cafe Luna" (the record's primary field, when it is text). */
-function recordLabel(r: RecordEntity, collections: EntityMap<Collection>): string {
-  const collection = collections[r.collectionId];
-  const title = collection ? r.values[collection.primaryFieldId] : undefined;
-  const name = typeof title === 'string' && title.trim() ? title : 'record';
-  return `${collection?.name ?? 'collection'} › ${name}`;
-}
-
-/**
- * Merging can leave references to things the other device deleted (a value for a deleted
- * field, a view showing a deleted field, a link to a deleted record). Removes them so the
- * file stays valid.
- */
-function repairReferences(doc: DocModel): void {
-  for (const f of Object.values(doc.fields)) {
-    if (!doc.collections[f.collectionId]) Reflect.deleteProperty(doc.fields, f.id);
-  }
-  // A link field whose target is gone can't work; one whose pair is gone becomes one-way.
-  for (const f of Object.values(doc.fields)) {
-    if (f.type !== 'link') continue;
-    if (!doc.collections[f.config.targetCollectionId]) {
-      Reflect.deleteProperty(doc.fields, f.id);
-      continue;
-    }
-    const inverseId = f.config.inverseFieldId;
-    if (inverseId !== undefined && doc.fields[inverseId]?.type !== 'link') {
-      const config = { ...f.config };
-      delete config.inverseFieldId;
-      doc.fields[f.id] = { ...f, config };
-      // Links stored under the vanished pair move to this field.
-      if (inverseId < f.id) rekeyLinks(doc, inverseId, f.id, true);
-    }
-  }
-  // Options merged from both sides: their order follows their position.
-  for (const f of Object.values(doc.fields)) {
-    if (f.type !== 'singleSelect' && f.type !== 'multiSelect') continue;
-    if (f.config.options.every((o, i) => o.order === i)) continue;
-    doc.fields[f.id] = {
-      ...f,
-      config: { ...f.config, options: f.config.options.map((o, i) => ({ ...o, order: i })) },
-    };
-  }
-  for (const v of Object.values(doc.views)) {
-    if (!doc.collections[v.collectionId]) Reflect.deleteProperty(doc.views, v.id);
-    else {
-      const repaired = repairView(v, doc.fields);
-      if (repaired !== v) doc.views[v.id] = repaired;
-    }
-  }
-  for (const collectionId of Object.keys(doc.records)) {
-    if (!doc.collections[collectionId]) Reflect.deleteProperty(doc.records, collectionId);
-  }
-  // Values for fields that are gone or no longer fit (e.g. an option deleted on the other side).
-  for (const r of iterateRecords(doc)) {
-    let values: RecordEntity['values'] | null = null;
-    for (const [id, value] of Object.entries(r.values)) {
-      const field = doc.fields[id];
-      if (field?.collectionId === r.collectionId && fieldType(field).isValid(value, field))
-        continue;
-      values ??= { ...r.values };
-      const normalized =
-        field?.collectionId === r.collectionId ? fieldType(field).normalize(value, field) : INVALID;
-      if (normalized === INVALID || normalized === undefined) Reflect.deleteProperty(values, id);
-      else values[id] = normalized;
-    }
-    if (values) putRecord(doc, { ...r, values });
-  }
-  const recordIds = new Set([...iterateRecords(doc)].map((r) => r.id));
-  for (const [key, [fieldId, fromId, toId]] of [...iterateLinks(doc)]) {
-    if (!doc.fields[fieldId] || !recordIds.has(fromId) || !recordIds.has(toId))
-      removeLink(doc, key);
-  }
+  for (const record of Object.values(records)) putRecord(merged, record);
+  for (const link of links.values()) putLink(merged, link);
+  merged.tombstones = mergeTombstones(merged, sides);
+  return { merged, conflicts: log.all, fromRemote: merger.fromRemote };
 }

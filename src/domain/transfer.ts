@@ -12,8 +12,10 @@
 import { remapRefs } from './formulas/expression';
 import { canonicalFieldId, storedLink } from './links';
 import { iterateLinks, iterateRecords, putLink, putRecord, type DocModel } from './model';
+import { withSuffix } from './schema/limits';
 import type { Collection, Field, FilterGroup, Id, Link, RecordEntity, View } from './schema/types';
-import { repairView } from './views/repair';
+import { remapLinkedKey } from './views/groups';
+import { mapFilterIds, repairView } from './views/repair';
 
 /**
  * Collections reachable from `collectionId` through link fields (in either direction), each with
@@ -110,7 +112,7 @@ export function copyCollections(
   const taken = new Set([...options.takenNames].map((n) => n.toLowerCase()));
   const collections = sourceCollections.map((c, i): Collection => {
     let name = c.name;
-    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${c.name} ${String(n)}`;
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = withSuffix(c.name, ` ${String(n)}`);
     taken.add(name.toLowerCase());
     return {
       ...c,
@@ -146,7 +148,10 @@ export function copyCollections(
   const fieldMap = Object.fromEntries(fields.map((f) => [f.id, f]));
 
   const views = Object.values(source.views).map((v) =>
-    repairView(remapView(v, id, id(v.id)), fieldMap),
+    repairView(
+      remapView(v, ids, (fieldId) => source.fields[fieldId]?.type === 'link'),
+      fieldMap,
+    ),
   );
 
   const records = [...iterateRecords(source)].map((r): RecordEntity => ({
@@ -169,6 +174,7 @@ export function copyCollections(
   return { collections, fields, views, records, links };
 }
 
+/** Maps a filter's fields; the options and records in its values map separately. */
 function remapFilter(group: FilterGroup, id: (old: Id) => Id): FilterGroup {
   return {
     ...group,
@@ -178,16 +184,32 @@ function remapFilter(group: FilterGroup, id: (old: Id) => Id): FilterGroup {
   };
 }
 
-function remapView(v: View, id: (old: Id) => Id, newId: Id): View {
+/** A view with fresh ids. `linked` are the fields whose values are records. */
+function remapView(v: View, ids: ReadonlyMap<Id, Id>, linked: (fieldId: Id) => boolean): View {
+  const id = (old: Id) => ids.get(old) ?? old;
   const out: View = {
     ...v,
-    id: newId,
+    id: id(v.id),
     collectionId: id(v.collectionId),
     fields: v.fields.map((f) => ({ ...f, fieldId: id(f.fieldId) })),
   };
-  if (v.filter) out.filter = remapFilter(v.filter, id);
+  if (v.filter) {
+    // Records that aren't copied (deleted ones) go; options keep their ids.
+    const filter = mapFilterIds(v.filter, (value) =>
+      value.startsWith('rec_') ? ids.get(value) : value,
+    );
+    if (filter) out.filter = remapFilter(filter, id);
+    else Reflect.deleteProperty(out, 'filter');
+  }
   if (v.sorts) out.sorts = v.sorts.map((s) => ({ ...s, fieldId: id(s.fieldId) }));
-  if (v.group) out.group = { ...v.group, fieldId: id(v.group.fieldId) };
+  if (v.group) {
+    const { collapsed, ...group } = v.group;
+    out.group = { ...group, fieldId: id(group.fieldId) };
+    if (collapsed)
+      out.group.collapsed = linked(group.fieldId)
+        ? collapsed.map((key) => remapLinkedKey(key, ids))
+        : collapsed;
+  }
   if (v.summaries)
     out.summaries = Object.fromEntries(Object.entries(v.summaries).map(([k, s]) => [id(k), s]));
   if (v.board) {
@@ -196,7 +218,7 @@ function remapView(v: View, id: (old: Id) => Id, newId: Id): View {
       ...v.board,
       groupFieldId: id(v.board.groupFieldId),
       ...(cardFields ? { cardFields: cardFields.map(id) } : {}),
-      ...(cardOrder ? { cardOrder: cardOrder.map(id) } : {}),
+      ...(cardOrder ? { cardOrder: cardOrder.flatMap((r) => ids.get(r) ?? []) } : {}),
     };
   }
   if (v.calendar) {

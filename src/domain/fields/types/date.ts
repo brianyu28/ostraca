@@ -42,6 +42,7 @@ export const dateType: FieldTypeDef<'date'> = {
       parsePartialDate(text, { ...ctx, allowPartial: field.config.partial === true }) ?? INVALID
     );
   },
+  parseRaw: (text, field) => dateType.normalize(text.trim(), field),
   operators: DATE_OPERATORS,
   summaries: DATE_SUMMARIES,
 };
@@ -67,6 +68,7 @@ export const dateTimeType: FieldTypeDef<'dateTime'> = {
     if (!text.trim()) return undefined;
     return parseLocalDateTime(text, ctx) ?? INVALID;
   },
+  parseRaw: (text, field) => dateTimeType.normalize(text.trim().replace(' ', 'T'), field),
   operators: DATE_OPERATORS,
   summaries: DATE_SUMMARIES,
 };
@@ -132,6 +134,10 @@ export const dateRangeType: FieldTypeDef<'dateRange'> = {
     const end = b === undefined ? undefined : parsePartialDate(b, options);
     if (start === null || end === null) return INVALID;
     return normalizeRange({ start, end }, field.config.partial === true) ?? INVALID;
+  },
+  parseRaw(text, field) {
+    const [start, end, ...more] = text.trim().split(' – ');
+    return more.length ? INVALID : dateRangeType.normalize({ start, end }, field);
   },
   operators: DATE_OPERATORS,
   summaries: DATE_SUMMARIES,

@@ -212,7 +212,6 @@ export function FormulaEditor({
       )}
       {check?.ok && check.info.type === 'number' && (
         <NumberFormatEditor
-          type="number"
           config={number ?? { style: 'plain' }}
           format={format}
           onChange={(next) => {

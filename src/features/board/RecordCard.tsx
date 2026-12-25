@@ -1,5 +1,6 @@
 import { clsx } from 'clsx';
 import { forwardRef, type CSSProperties, type HTMLAttributes } from 'react';
+import { computeContext } from '@/domain/computed';
 import type { FormatContext } from '@/domain/fields/model';
 import { recordTitle } from '@/domain/records';
 import type { Color, Field, RecordEntity } from '@/domain/schema/types';
@@ -53,6 +54,7 @@ export const RecordCard = forwardRef<HTMLDivElement, RecordCardProps>(function R
   ref,
 ) {
   const doc = useDocStore((s) => s.doc);
+  const index = useDocStore((s) => s.index);
   if (!doc) return null;
   return (
     <div
@@ -70,7 +72,7 @@ export const RecordCard = forwardRef<HTMLDivElement, RecordCardProps>(function R
     >
       <div className={styles.title}>
         {prefix && <span className={styles.prefix}>{prefix}</span>}
-        {recordTitle(doc, record)}
+        {recordTitle(doc, record, computeContext(index))}
       </div>
       {!compact &&
         fields

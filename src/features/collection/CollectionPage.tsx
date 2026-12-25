@@ -19,6 +19,7 @@ import { InlineEdit } from '@/components/InlineEdit/InlineEdit';
 import { getRecord } from '@/domain/model';
 import type { Field, Id } from '@/domain/schema/types';
 import { pinRecord } from '@/domain/views/evaluate';
+import { collapsedKey } from '@/domain/views/groups';
 import { collectionFields } from '@/domain/views/repair';
 import { DeleteCollectionDialog } from '@/features/schema/DeleteCollectionDialog';
 import { deleteRecords } from '@/features/record/recordActions';
@@ -96,6 +97,12 @@ export function CollectionPage() {
     [fieldMap, collectionId],
   );
 
+  // The search, cursor and checked rows belong to the view on screen, whatever its layout.
+  const shownId = view?.id;
+  useEffect(() => {
+    if (shownId) tableActions.forView(shownId);
+  }, [shownId]);
+
   const result = useViewResult(view);
   // The table's rows: a record just added stays at the top until the cursor leaves it.
   const pinned = doc && pinnedId ? getRecord(doc, collectionId, pinnedId) : undefined;
@@ -107,7 +114,9 @@ export function CollectionPage() {
   const records = useMemo(() => {
     if (!tableResult.groups) return tableResult.records;
     const collapsed = new Set(view?.group?.collapsed ?? []);
-    const open = tableResult.groups.filter((g) => !collapsed.has(g.key)).flatMap((g) => g.records);
+    const open = tableResult.groups
+      .filter((g) => !collapsed.has(collapsedKey(g.key)))
+      .flatMap((g) => g.records);
     return pinned ? [pinned, ...open] : open;
   }, [tableResult, pinned, view?.group?.collapsed]);
   const checkedIds = useMemo(
@@ -337,6 +346,7 @@ export function CollectionPage() {
       <div className={styles.viewBar}>
         <ViewTabs collectionId={collection.id} views={views} activeId={view.id} />
         <ViewToolbar
+          key={view.id} // panels close when the view changes
           collection={collection}
           view={view}
           drafted={drafted}
@@ -365,6 +375,7 @@ export function CollectionPage() {
           />
         ) : phone ? (
           <RecordList
+            key={view.id}
             collection={collection}
             records={result.records}
             fields={visibleFields}

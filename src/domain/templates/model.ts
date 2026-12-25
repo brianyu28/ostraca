@@ -3,7 +3,15 @@
  * same field types as everything else, referring to each other by `key`. `plan.ts` turns one into
  * an editable plan and the `createFromTemplate` command builds it.
  */
-import type { Color, FieldType, FilterGroup, Sort, Summary, View } from '../schema/types';
+import type {
+  Color,
+  FieldType,
+  FilterGroup,
+  Sort,
+  Summary,
+  View,
+  ViewField,
+} from '../schema/types';
 
 /** A non-link field. `config` is checked by the type's `normalizeConfig` (select options may omit ids). */
 export interface TemplateValueField {
@@ -55,13 +63,17 @@ export interface TemplateView {
     field: string;
     dir: Sort['dir'];
     dateBucket?: NonNullable<View['group']>['dateBucket'];
+    part?: NonNullable<View['group']>['part'];
+    hideEmpty?: true;
   };
   /** Field keys hidden in this view. */
   hidden?: string[];
+  /** The view's fields in order, when that isn't the collection's order (replaces `hidden`). */
+  columns?: (Omit<ViewField, 'fieldId'> & { field: string })[];
   summaries?: Record<string, Summary>;
   /** A board or calendar instead of a table (fields by key). */
   layout?: 'board' | 'calendar';
-  board?: { field: string; cardFields?: string[] };
+  board?: { field: string; cardFields?: string[]; hideEmpty?: true };
   calendar?: { field: string; end?: string; color?: string; cardFields?: string[] };
 }
 

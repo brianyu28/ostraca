@@ -15,7 +15,7 @@ export interface SortAccess extends FormulaAccess {
   linkTitles?: (record: RecordEntity, field: Field) => readonly string[];
 }
 
-/** A sortable value: stored values, timestamps, formula results or linked titles. */
+/** A sortable value: stored values (an unchecked checkbox is false, not empty), timestamps, formula results or linked titles. */
 function sortValue(record: RecordEntity, field: Field, ctx: SortAccess): unknown {
   if (field.type === 'link') {
     const titles = ctx.linkTitles?.(record, field) ?? [];
@@ -25,6 +25,7 @@ function sortValue(record: RecordEntity, field: Field, ctx: SortAccess): unknown
     const v = formulaOf(record, field, ctx);
     return v === null || v === '' ? undefined : v;
   }
+  if (field.type === 'checkbox') return record.values[field.id] === true;
   if (field.type === 'createdTime') return record.createdAt;
   if (field.type === 'modifiedTime') return record.updatedAt;
   return record.values[field.id];
@@ -62,7 +63,7 @@ export function sortRecords(
       if (x === undefined) return 1;
       if (y === undefined) return -1;
       const d =
-        field.type === 'formula'
+        field.type === 'formula' || field.type === 'checkbox'
           ? compareComputed(x, y)
           : field.type === 'link'
             ? collator.compare(x as string, y as string)

@@ -4,7 +4,7 @@ import { linkedIdsInDoc, type LinkField } from '@/domain/links';
 import { countLinks, getRecord, iterateRecords, type DocModel } from '@/domain/model';
 import { createEmptyDocument } from '@/domain/schema/defaults';
 import { parseDocument } from '@/domain/schema/document';
-import type { FieldOf, Id } from '@/domain/schema/types';
+import type { Field, FieldOf, FieldType, Id } from '@/domain/schema/types';
 import { serializeModel } from '@/persistence/codec/serialize';
 import { createDocStore } from './docStore';
 
@@ -129,6 +129,31 @@ describe('fields', () => {
     expectIntact();
   });
 
+  it('removes only the deleted option from multi-select values', () => {
+    const c = collectionWithPrimary('Books');
+    const tags = run('createField', {
+      collectionId: c.id,
+      name: 'Tags',
+      type: 'multiSelect',
+      config: { options: [{ name: 'x' }, { name: 'y' }, { name: 'z' }] },
+    });
+    const [x, y, z] = (doc().fields[tags] as FieldOf<'multiSelect'>).config.options;
+    const all = run('createRecord', {
+      collectionId: c.id,
+      values: { [tags]: [x!.id, y!.id, z!.id] },
+    });
+    const only = run('createRecord', { collectionId: c.id, values: { [tags]: [z!.id] } });
+    const view = Object.values(doc().views)[0]!.id;
+    const condition = (value: Id[]) => ({ fieldId: tags, operator: 'hasAnyOf', value });
+    const items = [condition([y!.id, z!.id]), condition([z!.id])];
+    run('updateView', { id: view, changes: { filter: { op: 'and', items } } });
+    run('updateField', { id: tags, changes: { config: { options: [x, y] } } });
+    expect(doc().views[view]!.filter?.items).toEqual([condition([y!.id])]);
+    expect(getRecord(doc(), c.id, all)?.values[tags]).toEqual([x!.id, y!.id]);
+    expect(getRecord(doc(), c.id, only)?.values).toEqual({});
+    expectIntact();
+  });
+
   it('changes types, converting values and reporting what was lost', () => {
     const c = collectionWithPrimary('Things');
     const text = run('createField', { collectionId: c.id, name: 'Size', type: 'text' });
@@ -136,7 +161,7 @@ describe('fields', () => {
       run('createRecord', { collectionId: c.id, values: { [text]: v } }),
     );
     const result = run('changeFieldType', { id: text, type: 'number' });
-    expect(result).toEqual({ converted: 2, lost: 1 });
+    expect(result).toEqual({ converted: 2, partial: 0, lost: 1 });
     expect(ids.map((id) => getRecord(doc(), c.id, id)?.values[text])).toEqual([
       12,
       3.5,
@@ -145,6 +170,58 @@ describe('fields', () => {
     ]);
     expect(doc().fields[text]).toMatchObject({ type: 'number', config: { style: 'plain' } });
     expectIntact();
+  });
+
+  it('counts values a type change drops or cuts short, and keeps the rest exactly', () => {
+    const c = collectionWithPrimary('Things');
+    run('updateSettings', { locale: 'de-DE' });
+    /** Stores a value in a new field, changes the field's type and returns the outcome. */
+    const change = (
+      type: FieldType,
+      config: Record<string, unknown>,
+      value: unknown,
+      to: FieldType,
+      toConfig?: (field: Field) => unknown,
+    ) => {
+      const name = `F${String(Object.keys(doc().fields).length)}`;
+      const id = run('createField', { collectionId: c.id, name, type, config });
+      const field = doc().fields[id]!;
+      const options = field.type === 'multiSelect' ? field.config.options : [];
+      const stored = value === 'all' ? options.map((o) => o.id) : value;
+      const r = run('createRecord', {
+        collectionId: c.id,
+        values: stored === undefined ? {} : { [id]: stored },
+      });
+      const next = toConfig?.(field);
+      const counts = run('changeFieldType', { id, type: to, config: next });
+      expectIntact();
+      return { id, value: getRecord(doc(), c.id, r)?.values[id], ...counts };
+    };
+    const kept = { converted: 1, partial: 0, lost: 0 };
+    const cut = { converted: 1, partial: 1, lost: 0 };
+    const text = change('number', { style: 'plain' }, 1.234, 'text');
+    expect(text).toMatchObject({ value: '1,234', ...kept });
+    run('changeFieldType', { id: text.id, type: 'number' });
+    expect([...iterateRecords(doc(), c.id)][0]?.values[text.id]).toBe(1.234);
+
+    expect(change('duration', {}, 5400, 'number')).toMatchObject({ value: 5400, ...kept });
+    expect(
+      change('formula', { expression: `{${c.primary}} & 1.5` }, undefined, 'text'),
+    ).toMatchObject({
+      value: '1.5',
+    });
+    expect(change('createdTime', {}, undefined, 'date').value).toBe('2026-11-26');
+    const range = { start: '2026-01-02', end: '2026-01-05' };
+    expect(change('dateRange', {}, range, 'date')).toMatchObject({ value: '2026-01-02', ...cut });
+    expect(change('dateTime', {}, '2026-01-02T09:30', 'date')).toMatchObject(cut);
+    const tags = { options: [{ name: 'a, b' }, { name: 'c' }] };
+    expect(change('multiSelect', tags, 'all', 'singleSelect')).toMatchObject(cut);
+    expect(change('multiSelect', tags, 'all', 'text')).toMatchObject({ value: 'a, b, c', ...kept });
+    const withoutFirst = (f: Field) => ({
+      options: (f as FieldOf<'multiSelect'>).config.options.slice(1),
+    });
+    const single = change('multiSelect', tags, 'all', 'singleSelect', withoutFirst);
+    expect(single).toMatchObject(cut);
   });
 
   it('derives select options from text when changing to a select', () => {
@@ -193,6 +270,66 @@ describe('fields', () => {
     expect(view.filter).toBeUndefined();
     expect(view.summaries).toBeUndefined();
     expectIntact();
+  });
+});
+
+describe('limits', () => {
+  it('stores text up to the file’s limits and rejects anything longer', () => {
+    const x = (n: number) => 'x'.repeat(n);
+    const c = run('createCollection', { name: x(200) });
+    run('updateCollection', { id: c, changes: { description: x(2000) } });
+    const primary = doc().collections[c]!.primaryFieldId;
+    const view = Object.values(doc().views)[0]!.id;
+    run('updateField', { id: primary, changes: { name: x(200), description: x(2000) } });
+    run('updateView', { id: view, changes: { name: x(200) } });
+    run('duplicateView', { id: view });
+    const id = run('createRecord', { collectionId: c, values: { [primary]: x(100_000) } });
+    expectIntact();
+
+    const within = (amount: number) => ({
+      op: 'and' as const,
+      items: [
+        {
+          fieldId: run('createField', {
+            collectionId: c,
+            name: `D${String(amount)}`,
+            type: 'date',
+          }),
+          operator: 'within',
+          value: {
+            kind: 'rolling' as const,
+            direction: 'past' as const,
+            amount,
+            unit: 'day' as const,
+          },
+        },
+      ],
+    });
+    for (const attempt of [
+      () => run('createCollection', { name: x(201) }),
+      () => {
+        run('updateCollection', { id: c, changes: { description: x(2001) } });
+      },
+      () => {
+        run('updateCollection', { id: c, changes: { name: x(201) } });
+      },
+      () => {
+        run('updateField', { id: primary, changes: { description: x(2001) } });
+      },
+      () => {
+        run('updateView', { id: view, changes: { name: x(201) } });
+      },
+      () => {
+        run('updateView', { id: view, changes: { filter: within(1.5) } });
+      },
+      () => {
+        run('updateView', { id: view, changes: { filter: within(10_001) } });
+      },
+      () => {
+        run('setRecordValues', { collectionId: c, id, values: { [primary]: x(100_001) } });
+      },
+    ])
+      expect(attempt).toThrow(CommandError);
   });
 });
 
@@ -324,6 +461,9 @@ describe('links', () => {
     const [copy] = run('duplicateRecords', { collectionId: t.places.id, ids: [t.luna] });
     expect(getRecord(doc(), t.places.id, copy!)?.values[t.places.primary]).toBe('Cafe Luna');
     expect(linked(t.fieldId, copy!)).toEqual([t.ada]);
+    const copies = run('duplicateRecords', { collectionId: t.places.id, ids: [copy!, t.luna] });
+    const created = copies.map((id) => getRecord(doc(), t.places.id, id)!.createdAt);
+    expect(created).toEqual([...new Set(created)].sort());
     expectIntact();
   });
 });
@@ -459,7 +599,10 @@ describe('editing many records', () => {
       parse,
       rows: [
         { id: a, texts: { [status]: 'read', [pages]: '1,200' } },
-        { texts: { [c.primary]: 'B', [status]: 'Wishlist', [pages]: 'lots' } },
+        {
+          values: { [pages]: 1.5 },
+          texts: { [c.primary]: 'B', [status]: 'Wishlist', [pages]: 'lots' },
+        },
       ],
     });
     expect(result).toMatchObject({ invalid: 1, addedOptions: 1 });
@@ -469,12 +612,34 @@ describe('editing many records', () => {
     const [readId, wishId] = field.config.options.map((o) => o.id);
     expect(getRecord(doc(), c.id, a)?.values).toMatchObject({ [status]: readId, [pages]: 1200 });
     const b = getRecord(doc(), c.id, result.created[0]!);
-    expect(b?.values).toEqual({ [c.primary]: 'B', [status]: wishId });
+    expect(b?.values).toEqual({ [c.primary]: 'B', [status]: wishId, [pages]: 1.5 });
     expectIntact();
 
     store.getState().undo();
     expect((doc().fields[status] as FieldOf<'singleSelect'>).config.options).toHaveLength(1);
     expect([...iterateRecords(doc(), c.id)]).toHaveLength(1);
+  });
+
+  it('adds an option to a multi-select with the other picks', () => {
+    const c = collectionWithPrimary('Meals');
+    const tags = run('createField', {
+      collectionId: c.id,
+      name: 'Tags',
+      type: 'multiSelect',
+      config: { options: [{ name: 'Food, drink' }] },
+    });
+    const options = () => (doc().fields[tags] as FieldOf<'multiSelect'>).config.options;
+    const a = record(c.id, c.primary, 'A');
+    run('pickNewOption', {
+      collectionId: c.id,
+      ids: [a],
+      fieldId: tags,
+      name: 'Bread, milk',
+      optionIds: options().map((o) => o.id),
+    });
+    expect(options().map((o) => o.name)).toEqual(['Food, drink', 'Bread, milk']);
+    expect(getRecord(doc(), c.id, a)?.values[tags]).toEqual(options().map((o) => o.id));
+    expectIntact();
   });
 
   it('clears and copies values across records with editRecords', () => {
@@ -603,6 +768,29 @@ describe('backlinks', () => {
       expect(linked(fieldId, t.v2)).toEqual([t.ana]);
       expectIntact();
     }
+  });
+
+  it('removes one-way links and filter values with the records they point at', () => {
+    const t = setup();
+    const { fieldId } = run('createLinkField', {
+      collectionId: t.visits.id,
+      name: 'With',
+      targetCollectionId: t.people.id,
+      backlink: false,
+    });
+    run('setLinks', { fieldId, recordId: t.v1, targetIds: [t.ana, t.bo] });
+    const view = Object.values(doc().views).find((v) => v.collectionId === t.visits.id)!.id;
+    const filter = (value: Id[]) => ({
+      op: 'and' as const,
+      items: [{ fieldId, operator: 'hasAnyOf', value }],
+    });
+    run('updateView', { id: view, changes: { filter: filter([t.ana, t.bo]) } });
+    run('deleteRecords', { collectionId: t.people.id, ids: [t.ana] });
+    expect(linked(fieldId, t.v1)).toEqual([t.bo]);
+    expect(doc().views[view]!.filter).toEqual(filter([t.bo]));
+    expectIntact();
+    store.getState().undo();
+    expect(linked(fieldId, t.v1)).toEqual([t.ana, t.bo]);
   });
 
   it('removes the backlink from either side and undoes cleanly', () => {

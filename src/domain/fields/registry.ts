@@ -1,6 +1,6 @@
 /** Maps each field type to its definition. */
-import type { Field, FieldType } from '../schema/types';
-import type { AnyFieldTypeDef, FieldTypeDef } from './model';
+import type { Field, FieldType, Value } from '../schema/types';
+import { INVALID, type AnyFieldTypeDef, type FieldTypeDef } from './model';
 import { dateRangeType, dateTimeType, dateType } from './types/date';
 import { durationType, numberType, ratingType } from './types/number';
 import {
@@ -68,6 +68,19 @@ export function fieldType(field: Field | FieldType): AnyFieldTypeDef {
 /** Types whose values sit on records and are edited directly. */
 export function isStored(field: Field): boolean {
   return fieldType(field).stored;
+}
+
+/**
+ * What is left of a stored value once its field changed: the value re-normalized, a multi-select
+ * without the options that are gone, or undefined when nothing of it fits.
+ */
+export function keepValid(value: Value, field: Field): Value | undefined {
+  const known =
+    field.type === 'multiSelect' && Array.isArray(value)
+      ? value.filter((id) => field.config.options.some((o) => o.id === id))
+      : value;
+  const normalized = fieldType(field).normalize(known, field);
+  return normalized === INVALID ? undefined : normalized;
 }
 
 /** Types usable as a board's columns. */

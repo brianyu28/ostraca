@@ -48,6 +48,33 @@ export function repairFilter(
   return changed ? { ...group, items } : group;
 }
 
+/**
+ * The filter with the option and record ids in its values mapped; `undefined` removes an id, and a
+ * condition goes with the last of its ids (undefined when nothing is left, the same object when
+ * nothing changed).
+ */
+export function mapFilterIds(
+  group: FilterGroup,
+  map: (id: Id) => Id | undefined,
+): FilterGroup | undefined {
+  let changed = false;
+  const items: FilterGroup['items'] = [];
+  for (const item of group.items) {
+    let mapped: FilterGroup['items'][number] | undefined = item;
+    if ('items' in item) mapped = mapFilterIds(item, map);
+    else if (Array.isArray(item.value) && item.value.every((id) => typeof id === 'string')) {
+      const ids = item.value;
+      const next = [...new Set(ids.flatMap((id) => map(id) ?? []))];
+      if (next.length !== ids.length || next.some((id, i) => id !== ids[i]))
+        mapped = next.length ? { ...item, value: next } : undefined;
+    }
+    if (mapped !== item) changed = true;
+    if (mapped) items.push(mapped);
+  }
+  if (!changed) return group;
+  return items.length ? { ...group, items } : undefined;
+}
+
 /** The first field of the collection whose type is one of `types`. */
 function firstFieldOfTypes(
   fields: EntityMap<Field>,

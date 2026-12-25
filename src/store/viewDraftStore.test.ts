@@ -43,6 +43,16 @@ describe('view drafts', () => {
     expect(view().group).toBeUndefined();
   });
 
+  it('saves the draft as a new view in one undo step', () => {
+    viewDrafts.edit(viewId, { sorts: [{ fieldId, dir: 'asc' }] });
+    const id = viewDrafts.saveAsNew(viewId)!;
+    expect(draft()).toBeUndefined();
+    expect(view().sorts).toBeUndefined();
+    expect(docStore.getState().doc!.views[id]).toMatchObject({ sorts: [{ fieldId, dir: 'asc' }] });
+    docStore.getState().undo();
+    expect(Object.keys(docStore.getState().doc!.views)).toEqual([viewId]);
+  });
+
   it('clears drafts when another file is loaded', () => {
     viewDrafts.edit(viewId, { sorts: [{ fieldId, dir: 'desc' }] });
     docStore.getState().load(createEmptyDocument({ appVersion: 'test' }));

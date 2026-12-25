@@ -1,8 +1,9 @@
-import { NumberInput, Select, TextInput } from '@mantine/core';
+import { Select, TextInput } from '@mantine/core';
 import { useState } from 'react';
 import type { DateRangeOperand, DateUnit } from '@/domain/schema/types';
 import { useParseContext } from '@/hooks/useParseContext';
 import { parsePartialDate } from '@/lib/parseDate';
+import { AmountInput } from './AmountInput';
 import { UNITS } from './units';
 import styles from './ViewToolbar.module.scss';
 
@@ -112,14 +113,10 @@ export function DateRangeInput({
       />
       {(mode === 'past' || mode === 'next') && (
         <>
-          <NumberInput
-            size="xs"
-            className={styles.amount}
-            aria-label="Amount"
-            min={1}
+          <AmountInput
             value={amount}
             onChange={(n) => {
-              if (typeof n === 'number' && n >= 1) emit(mode, { amount: n });
+              emit(mode, { amount: n });
             }}
           />
           <Select

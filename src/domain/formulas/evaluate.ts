@@ -14,12 +14,11 @@ export interface EvalContext {
 
 const asNumber = (v: RuntimeValue): number => (typeof v === 'number' ? v : 0);
 
+const isBlank = (v: RuntimeValue) => v === null || v === '';
+
+/** Negative, zero or positive; NaN when only one is blank, which is neither less nor more. */
 function compare(a: RuntimeValue, b: RuntimeValue): number {
-  if (a === null || b === null || a === '' || b === '') {
-    const x = a === null || a === '' ? 0 : 1;
-    const y = b === null || b === '' ? 0 : 1;
-    return x - y;
-  }
+  if (isBlank(a) || isBlank(b)) return isBlank(a) && isBlank(b) ? 0 : NaN;
   if (typeof a === 'number' && typeof b === 'number') return a - b;
   const x = text(a);
   const y = text(b);
