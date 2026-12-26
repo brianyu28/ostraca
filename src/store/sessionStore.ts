@@ -549,9 +549,10 @@ async function removeStaleCopies(previousId?: string) {
 }
 
 /** Opens a working copy, asking for its passphrase or for the tab that has it if needed. */
-async function restoreCopy(kept: WorkingCopy, waitMs = 0): Promise<void> {
+async function restoreCopy(kept: WorkingCopy, waitMs = 0, takeOver = false): Promise<void> {
   const fileName = kept.source?.name ?? UNTITLED;
-  if (!(await claimFile(kept.fileId, fileName, waitMs))) {
+  if (takeOver) await tabLock.takeOver(kept.fileId);
+  else if (!(await claimFile(kept.fileId, fileName, waitMs))) {
     settle();
     return;
   }
@@ -1116,8 +1117,11 @@ async function save(options: SaveOptions): Promise<boolean> {
 // ── Actions ───────────────────────────────────────────────────────────────────
 
 export const session = {
-  /** Restores the working copy (if any) on app start. */
-  boot: async (): Promise<void> => {
+  /**
+   * Restores the working copy (if any) on app start. With `takeOver`, a tab that has the file
+   * open hands it over without this one asking first.
+   */
+  boot: async ({ takeOver = false } = {}): Promise<void> => {
     subscribeToEdits();
     const signIn = await completeDropboxSignIn().then(
       (connected) => ({ connected, error: null }),
@@ -1132,7 +1136,7 @@ export const session = {
         (here !== null && (await workingCopyStore.load(here))) ||
         (lastOpen !== undefined && (await workingCopyStore.load(lastOpen))) ||
         null;
-      if (copy) await restoreCopy(copy, RELOAD_WAIT_MS);
+      if (copy) await restoreCopy(copy, RELOAD_WAIT_MS, takeOver);
       else settle();
       // Waiting for a passphrase: show the welcome screen behind the unlock dialog.
       if (get().locked && get().status === 'booting') set({ status: 'empty' });

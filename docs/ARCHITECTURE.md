@@ -48,6 +48,7 @@ src/
     formulas/     Formula tokenizer, parser, type checker, functions, evaluator, compile cache
     computed.ts   Formula values per record (cached), the computed-value layer
     home.ts       Recently edited, "on this day" and the record search index
+    place.ts      Reading a shared place from an add link, and where it can go
     import.ts     Guessing a new field's type from a CSV column
     templates/    Template catalog (data), planning a template into an editable plan
     views/        View repair (keeping views consistent with their fields), row order (rows.ts)
@@ -509,6 +510,23 @@ envelope:
   of encryption.
 - An encrypted file never becomes unencrypted without the user's say-so: if an unencrypted copy
   of the open encrypted file is about to be loaded or merged in, the user is asked first.
+
+### Add links
+
+`#/add?url=…` opens a draft of a record for a place shared from another app: `url` is a full Google
+Maps link, `city`, `region` and `country` are used when given, and `collection` names a collection (`domain/place.ts`). People make
+these links with their own iPhone shortcut, set up from the Help page, because an iPhone web app
+can't be in the share sheet and Google's short links can't be followed from a browser. The format is
+public, so links that work now must keep working. Everything after the `#` stays on the device.
+Anyone can write an add link, so it never adds anything by itself.
+
+- Without a `collection` that exists, the draft starts on the one last added to this way, or else
+  the first that records a date and a place. Fields are matched by type, not name, except that a
+  collection with no location field can have text fields named after a location's parts.
+- Each link opens a new tab, which takes the file from any other tab without asking
+  (`session.boot({ takeOver })`).
+- Adding to a file in Dropbox checks for a newer version first and saves straight away. The
+  installed app, whose storage Safari can't see, then loads it from there.
 
 ### Security headers
 

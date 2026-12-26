@@ -49,3 +49,13 @@ export const FUNCTION_GROUPS: readonly [string, readonly string[]][] = [
   ],
   ['Links', ['COUNT_LINKS']],
 ];
+
+/** What an add link can hold (read by `domain/place.ts`). */
+export const ADD_LINK_PARTS: readonly (readonly [string, string])[] = [
+  ['url', 'A full Google Maps link. Short ones (maps.app.goo.gl) have to be expanded first.'],
+  ['place', 'Instead of url: a name and address, like “Cafe Luna, 12 Main St, Portland”.'],
+  ['city', 'The city, if the address doesn’t show it.'],
+  ['region', 'The state or region.'],
+  ['country', 'The country: its name or two-letter code.'],
+  ['collection', 'The name of the collection to add to.'],
+];

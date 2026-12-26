@@ -1,0 +1,41 @@
+@use '@/styles/tokens' as *;
+
+.root {
+  max-width: 440px;
+  margin: 0 auto;
+  padding: $space-5 $space-4;
+
+  @include phone {
+    padding: $space-4 $space-3;
+  }
+}
+
+.center {
+  display: flex;
+  justify-content: center;
+  padding-top: 20vh;
+}
+
+.title {
+  margin: 0 0 $space-1;
+  font-size: $font-xl;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.lede {
+  margin: 0 0 $space-4;
+  color: var(--os-text-dim);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: $space-3;
+}
+
+.hint {
+  margin: 0;
+  font-size: $font-sm;
+  color: var(--os-text-dim);
+}

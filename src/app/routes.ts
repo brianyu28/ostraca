@@ -1,4 +1,4 @@
-import { IconHelp, IconHome, IconSettings, type Icon } from '@tabler/icons-react';
+import { IconHelp, IconHome, IconMapPin, IconSettings, type Icon } from '@tabler/icons-react';
 import { lazy, type ComponentType } from 'react';
 
 // Screens load on demand, keeping the initial bundle small.
@@ -11,6 +11,7 @@ const CollectionPage = lazy(() =>
 const RecordPage = lazy(() =>
   import('@/features/record/RecordPage').then((m) => ({ default: m.RecordPage })),
 );
+const AddPage = lazy(() => import('@/features/add/AddPage').then((m) => ({ default: m.AddPage })));
 const HelpPage = lazy(() =>
   import('@/features/help/HelpPage').then((m) => ({ default: m.HelpPage })),
 );
@@ -28,7 +29,7 @@ export interface AppRoute {
   /** Usable without an open document (default: requires one). */
   standalone?: boolean;
   /** Route pattern when it differs from `path` (e.g. to accept sub-paths). */
-  match?: string;
+  match?: string | RegExp;
   /** Left out of the sidebar and bottom nav (reached some other way). */
   hidden?: boolean;
 }
@@ -41,6 +42,11 @@ export function collectionPath(collectionId: string, viewId?: string): string {
 /** Path of a record's own page. */
 export function recordPath(collectionId: string, recordId: string): string {
   return `/c/${collectionId}/r/${recordId}`;
+}
+
+/** Whether a URL's hash is an add link: the add page with a place in its query. */
+export function isAddLink(hash: string): boolean {
+  return /^#?\/add\?/.test(hash);
 }
 
 /** Single source of truth for navigation: drives the router, sidebar and bottom nav. */
@@ -61,6 +67,17 @@ export const routes: readonly AppRoute[] = [
     component: RecordPage,
     match: '/c/:collectionId/r/:recordId',
     hidden: true,
+  },
+  {
+    path: '/add',
+    title: 'Add place',
+    icon: IconMapPin,
+    component: AddPage,
+    // The hash router keeps the query in the path.
+    match: /^\/add(?:\?.*)?$/,
+    hidden: true,
+    // Without a file it says how to get one, keeping the place.
+    standalone: true,
   },
   {
     path: '/help',

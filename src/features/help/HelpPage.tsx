@@ -2,6 +2,7 @@ import { Kbd } from '@mantine/core';
 import { FieldTypeIcon } from '@/components/FieldTypeIcon/FieldTypeIcon';
 import { FIELD_TYPE_ORDER, fieldType } from '@/domain/fields/registry';
 import { FUNCTIONS } from '@/domain/formulas/functions';
+import { AddLinkHelp } from './AddLinkHelp';
 import { DATE_INPUT, FIELD_HELP, FUNCTION_GROUPS, OPERATORS } from './helpContent';
 import styles from './HelpPage.module.scss';
 
@@ -13,6 +14,7 @@ const SECTIONS = [
   ['formulas', 'Formulas'],
   ['keys', 'Keyboard'],
   ['file', 'Your file'],
+  ['places', 'Add from Google Maps'],
 ] as const;
 
 /** Short reference: how collections, records, fields, links, views and formulas work. */
@@ -239,6 +241,11 @@ export function HelpPage() {
               encrypted.
             </li>
           </ul>
+        </section>
+
+        <section id="help-places">
+          <h2>Add from Google Maps</h2>
+          <AddLinkHelp />
         </section>
       </div>
     </div>

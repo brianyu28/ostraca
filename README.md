@@ -11,6 +11,7 @@ Your data is always yours: Ostraca has no servers and no accounts. Your data is 
 - Sort, filter, and group data into different views of your collections.
 - Optional AES-256-GCM encryption.
 - Optional Dropbox sync.
+- Add places by link, such as from Google Maps with an iPhone shortcut.
 
 [Try Ostraca](https://ostraca.brianyu.me/) via **Try with demo data** on the welcome screen.
 

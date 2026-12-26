@@ -144,3 +144,21 @@
     margin-bottom: 4px;
   }
 }
+
+.intro {
+  margin: 0 0 $space-2;
+  color: var(--os-text-dim);
+}
+
+.address {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $space-2;
+  align-items: center;
+  margin-top: 4px;
+
+  code {
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+}
